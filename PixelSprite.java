@@ -1,0 +1,164 @@
+import java.awt.*;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import javax.imageio.ImageIO;
+
+/**
+ * PixelSprite class
+ * A sprite backed by an ordered sequence of PNG frames loaded from a folder.
+ * Cycles through the frames to animate, applies a pixel-art scale factor,
+ * and adds a gentle bobbing motion.
+ *
+ * @author Purdue CS
+ * @version December 10, 2026
+ */
+
+class PixelSprite implements Sprite {
+
+    // All animation frames for this sprite, drawn in order and looped
+    private final List<BufferedImage> frames = new ArrayList<>();
+    // Index of the frame currently being drawn
+    private int frameIndex = 0;
+    // Counter used to slow down the frame cycling
+    private int tick = 0;
+    // Number of repaints each frame stays on screen
+    private int ticksPerFrame = 4;
+
+    // x y coordinate
+    private double x;
+    private double y;
+    // Integer pixel-art scale factor (32px source * scale)
+    private final int scale;
+    // Bobbing animation tracker
+    private double bobStep = 0;
+    // Whether this sprite sways up and down while drawing
+    private final boolean bobbing;
+
+    /*
+     * PixelSprite constructor
+     * Loads every PNG in the given directory, sorted numerically by the
+     * trailing digits of its name, and stores them as animation frames.
+     */
+    public PixelSprite(String directory, double x, double y, int scale) {
+        this(directory, x, y, scale, true);
+    }
+
+    /*
+     * PixelSprite constructor with explicit bob control
+     */
+    public PixelSprite(String directory, double x, double y, int scale, boolean bobbing) {
+        this.x = x;
+        this.y = y;
+        this.scale = Math.max(1, scale);
+        this.bobbing = bobbing;
+        loadFrames(new File(directory));
+    }
+
+    /*
+     * Reads all .png files from a folder and sorts them by the number
+     * embedded in their name (sprite_seaweed0.png, sprite_seaweed1.png, ...)
+     */
+    private void loadFrames(File dir) {
+        File[] files = dir.listFiles((d, name) -> name.toLowerCase().endsWith(".png"));
+        if (files == null) {
+            System.err.println("Could not read sprite folder: " + dir.getPath());
+            return;
+        }
+        List<File> sorted = new ArrayList<>(List.of(files));
+        sorted.sort(Comparator.comparingInt(f -> trailingNumber(f.getName())));
+        for (File f : sorted) {
+            try {
+                frames.add(ImageIO.read(f));
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
+    }
+
+    // Pulls the integer out of a file name like sprite_MahimaPirateShip3.png
+    private static int trailingNumber(String name) {
+        StringBuilder digits = new StringBuilder();
+        for (char c : name.toCharArray()) {
+            if (Character.isDigit(c)) {
+                digits.append(c);
+            } else {
+                digits.setLength(0);
+            }
+        }
+        return digits.length() == 0 ? 0 : Integer.parseInt(digits.toString());
+    }
+
+    /*
+     * Overrides interface draw method
+     * Advances the animation frame every few ticks and draws the current
+     * frame centered on (x, y), scaled for pixel-art sharpness.
+     */
+    @Override
+    public void draw(Graphics2D g, double xx, double yy, int frameW, int frameH) {
+        // update position
+        this.x = xx;
+        this.y = yy;
+
+        if (frames.isEmpty()) {
+            return;
+        }
+
+        // Advance animation loop
+        this.tick++;
+        if (this.tick >= this.ticksPerFrame) {
+            this.tick = 0;
+            this.frameIndex = (this.frameIndex + 1) % frames.size();
+        }
+
+        // Optional gentle bobbing on the y axis
+        int bobOffset = 0;
+        if (this.bobbing) {
+            this.bobStep += 0.08;
+            bobOffset = (int) (Math.sin(this.bobStep) * 3);
+        }
+
+        BufferedImage img = frames.get(this.frameIndex);
+        int w = img.getWidth() * this.scale;
+        int h = img.getHeight() * this.scale;
+
+        // Draw centered on (x, y)
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+        g.drawImage(img, (int) (this.x - w / 2.0), (int) (this.y - h / 2.0) + bobOffset,
+                w, h, null);
+    }
+
+    // Method to get x value for draw
+    @Override
+    public double getX() {
+        return this.x;
+    }
+
+    // Method to get y value for draw
+    @Override
+    public double getY() {
+        return this.y;
+    }
+
+    // Allow the game panel to move the sprite around
+    public void setX(double x) {
+        this.x = x;
+    }
+
+    public void setY(double y) {
+        this.y = y;
+    }
+
+    // Number of visible pixels across at the current scale
+    public int getScaledWidth() {
+        return frames.isEmpty() ? 0 : frames.get(0).getWidth() * this.scale;
+    }
+
+    public int getScaledHeight() {
+        return frames.isEmpty() ? 0 : frames.get(0).getHeight() * this.scale;
+    }
+}
