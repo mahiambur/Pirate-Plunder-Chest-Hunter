@@ -12,14 +12,19 @@ import javax.swing.*;
  * GamePanel class
  * The main game screen: "Pirate Plunder Chest Hunter".
  * A top-down ocean view across a world four times the size of the visible
- * area; the camera follows the ship as it sails. WASD sails the ship in any
- * direction; the LEFT/RIGHT arrow keys mirror the hull along its vertical
- * axis to choose the facing of the cannon. SPACE plays the cannon-fire
- * animation once and releases a cannonball that flies off the bow in the
- * direction the ship is facing, destroying hazards and blasting loose
- * treasure. Hearts grant an extra life, compasses grant a temporary shield.
- * Difficulty ramps up as the score grows, and the screen ends on a
- * game-over card you can restart from with ENTER.
+ * area; the camera follows the bobbing ship as it sails. WASD sails the
+ * ship in any direction, and pressing A or D also mirrors the hull along
+ * its vertical axis so it always faces the way it sails (the LEFT/RIGHT
+ * arrows flip the facing too). SPACE plays the cannon-fire animation once
+ * and releases a slow cannonball that flies off the gunwate in the facing
+ * direction, staying on screen until it drifts past the edge; it clears
+ * hazards and can blast the treasure loose. Exactly ONE treasure chest
+ * hides somewhere on the map, far from the starting point: sailing over it
+ * (or shooting it) plays its lid-opening animation for +100. Seaweed
+ * sprouts at random intervals across the sea; grazing it tangles the
+ * rigging and slows the ship for 4 seconds. Hearts grant an extra life,
+ * compasses grant a temporary shield, and the screen ends on a game-over
+ * card you can restart from with ENTER.
  *
  * @author Purdue CS
  * @version December 11, 2026
@@ -31,9 +36,11 @@ class GamePanel extends JPanel {
     private static final int TICK_MS = 64;        // game loop period (~15.6 fps)
     private static final int SHIP_SCALE = 4;      // 32px art * 4 = 128px on screen
     private static final double SHIP_SPEED = 6;   // px per tick in any direction
+    private static final double SLOW_FACTOR = 0.35;  // ship speed multiplier when tangled
+    private static final int SLOW_TICKS = 63;     // ~4s seaweed slowdown
     private static final int WORLD_MULT = 4;      // map is 4x the viewable area
-    private static final double CHEST_SIZE = 96;  // procedural chest bounding width
-    private static final double CANNONBALL_SPEED = 14;  // px per tick off the bow
+    private static final int CHEST_SCALE = 3;     // 32px chest art * 3 = 96px on screen
+    private static final double CANNONBALL_SPEED = 9;  // px per tick off the gunwale
     private static final int SHOOT_ANIM_TICKS = 12;     // 3 firing frames * 4 ticks
     private static final int FIRE_COOLDOWN_TICKS = 10;  // gap between cannon shots
     private static final int MAX_LIVES = 5;
@@ -41,9 +48,10 @@ class GamePanel extends JPanel {
     private static final int SHIELD_TICKS = 240;  // ~15s compass shield
 
     // Entity population caps so the big world stays lively but cheap
-    private static final int MAX_CHESTS = 16;
     private static final int MAX_HAZARDS = 40;
     private static final int MAX_POWERUPS = 8;
+    private static final int MAX_SEAWEED = 12;
+    private static final int SEAWEED_SPAWN_TICKS = 60;  // a new weed every ~4s
 
     // Game flow states
     private static final int PLAYING = 0;
@@ -55,11 +63,14 @@ class GamePanel extends JPanel {
 
     // ---- Static world scenery (top-down seabed decor) ----------------------
     private final ArrayList<PixelSprite> scenery;
+    // Scattered surface glints: each entry is {worldX, worldY, length, phase}
+    private final ArrayList<double[]> glints = new ArrayList<>();
 
     // ---- World entities -----------------------------------------------------
-    private final ArrayList<FloatingSprite> hazards;    // rocks + seaweed
+    private final ArrayList<FloatingSprite> hazards;    // rocks
+    private final ArrayList<FloatingSprite> seaweeds;   // interval-spawned weeds
     private final ArrayList<FloatingSprite> powerups;   // hearts + compasses
-    private final ArrayList<ChestSprite> chests;
+    private final ArrayList<ChestSprite> chests;        // exactly one, hidden
     private final ArrayList<CannonballSprite> cannonballs;
 
     // HUD heart icon (drawn repeatedly for each remaining life)
@@ -77,6 +88,8 @@ class GamePanel extends JPanel {
     private int fireCooldown = 0;   // countdown limiting SPACE re-fires
     private int invulnTicks = 0;    // countdown for post-hit blinking
     private int shieldTicks = 0;    // countdown for compass shield
+    private int slowTicks = 0;      // countdown for the seaweed slowdown
+    private int spawnTimer = SEAWEED_SPAWN_TICKS;  // interval tracker for new weeds
     private double camX = 0;        // camera: world coord of the view's top-left
     private double camY = 0;
     private int wavePhase = 0;      // slow animation tracker for surface shimmer
@@ -91,12 +104,14 @@ class GamePanel extends JPanel {
         setFocusable(true);
         setBackground(Color.decode("#0a3b66")); // deep ocean blue
 
-        // Player ship (both sprite sets live at the same world position)
-        ship = new PixelSprite("pirateSprite", 0, 0, SHIP_SCALE, false);
-        shootShip = new PixelSprite("pirateSpriteShoot", 0, 0, SHIP_SCALE, false);
+        // Player ship (both sprite sets live at the same world position and
+        // bob up and down on the swell as they sail)
+        ship = new PixelSprite("pirateSprite", 0, 0, SHIP_SCALE, true);
+        shootShip = new PixelSprite("pirateSpriteShoot", 0, 0, SHIP_SCALE, true);
 
         scenery = new ArrayList<>();
         hazards = new ArrayList<>();
+        seaweeds = new ArrayList<>();
         powerups = new ArrayList<>();
         chests = new ArrayList<>();
         cannonballs = new ArrayList<>();
@@ -142,14 +157,37 @@ class GamePanel extends JPanel {
             scenery.add(patch);
         }
 
-        for (int i = 0; i < 14; i++) {
-            chests.add(new ChestSprite(rnd(80, ww - 80), rnd(80, wh - 80), (int) CHEST_SIZE));
+        // Scattered surface glints: random world positions so the white
+        // water dashes never line up in rows or columns
+        glints.clear();
+        int glintCount = Math.max(120, (int) ((long) ww * wh / 13000));
+        for (int i = 0; i < glintCount; i++) {
+            glints.add(new double[]{rng.nextDouble() * ww, rng.nextDouble() * wh,
+                    5 + rng.nextDouble() * 16, rng.nextDouble() * Math.PI * 2});
         }
+
+        // One single treasure chest, hidden out toward a random map corner,
+        // far from the ship's world-center start and off the minimap
+        double chestX = (rng.nextBoolean() ? rnd(0.06, 0.18) : rnd(0.82, 0.94)) * ww;
+        double chestY = (rng.nextBoolean() ? rnd(0.06, 0.18) : rnd(0.82, 0.94)) * wh;
+        chests.add(new ChestSprite(chestX, chestY, CHEST_SCALE));
+        // A cluster of rock patches around it breaks up the outline
+        for (int i = 0; i < 3; i++) {
+            PixelSprite cover = new PixelSprite("RocksObjectSprite",
+                    chestX + rnd(-140, 140), chestY + rnd(-110, 110), 3, false);
+            cover.setAnimate(false);
+            scenery.add(cover);
+        }
+
         for (int i = 0; i < 22; i++) {
             addRandomHazard(ww, wh);
         }
         for (int i = 0; i < 6; i++) {
             addRandomPowerup(ww, wh);
+        }
+        // A few seaweed fronds are already growing when the voyage begins
+        for (int i = 0; i < 4; i++) {
+            addRandomSeaweed(ww, wh);
         }
     }
 
@@ -195,6 +233,9 @@ class GamePanel extends JPanel {
         if (shieldTicks > 0) {
             shieldTicks--;
         }
+        if (slowTicks > 0) {
+            slowTicks--;
+        }
         wavePhase = (wavePhase + 1) % 100000;
 
         // Difficulty ramps every 100 points
@@ -204,33 +245,39 @@ class GamePanel extends JPanel {
     /*
      * moveShip()
      * W/A/S/D sail the ship in any direction across the world, clamped to
-     * the map edges. The LEFT/RIGHT arrows flip the hull along its vertical
-     * axis to pick the cannon's facing (no movement).
+     * the map edges (slower while tangled in seaweed). Pressing A (or the
+     * LEFT arrow) mirrors the hull to face left; pressing D (or the RIGHT
+     * arrow) flips it back along its vertical axis to face right, so the
+     * ship always looks where it is sailing and aims its cannon that way.
      */
     private void moveShip() {
         double x = ship.getX();
         double y = ship.getY();
+        // Tangled in seaweed: the ship crawls until the rigging frees up
+        double speed = slowTicks > 0 ? SHIP_SPEED * SLOW_FACTOR : SHIP_SPEED;
         if (keysDown.contains(KeyEvent.VK_A)) {
-            x -= SHIP_SPEED;
+            x -= speed;
         }
         if (keysDown.contains(KeyEvent.VK_D)) {
-            x += SHIP_SPEED;
+            x += speed;
         }
         if (keysDown.contains(KeyEvent.VK_W)) {
-            y -= SHIP_SPEED;
+            y -= speed;
         }
         if (keysDown.contains(KeyEvent.VK_S)) {
-            y += SHIP_SPEED;
+            y += speed;
         }
 
-        // Arrow keys only mirror the ship art (cannon facing)
-        if (keysDown.contains(KeyEvent.VK_LEFT)) {
-            ship.setFlipped(true);
-            shootShip.setFlipped(true);
-        }
-        if (keysDown.contains(KeyEvent.VK_RIGHT)) {
+        // The unflipped hull faces LEFT (the cannon art is on its left), so
+        // sailing left un-flips it and sailing right mirrors it along the
+        // vertical axis. Arrow keys pick the facing the same way.
+        if (keysDown.contains(KeyEvent.VK_A) || keysDown.contains(KeyEvent.VK_LEFT)) {
             ship.setFlipped(false);
             shootShip.setFlipped(false);
+        }
+        if (keysDown.contains(KeyEvent.VK_D) || keysDown.contains(KeyEvent.VK_RIGHT)) {
+            ship.setFlipped(true);
+            shootShip.setFlipped(true);
         }
 
         int halfW = ship.getScaledWidth() / 2;
@@ -253,7 +300,8 @@ class GamePanel extends JPanel {
             return;
         }
 
-        double dir = ship.isFlipped() ? -1 : 1;
+        // Unflipped art aims its cannon to the LEFT; flipped aims RIGHT
+        double dir = ship.isFlipped() ? 1 : -1;
         double muzzleX = ship.getX() + dir * (ship.getScaledWidth() * 0.32);
         double muzzleY = ship.getY() + ship.getScaledHeight() * 0.08;
 
@@ -265,19 +313,21 @@ class GamePanel extends JPanel {
 
     /*
      * spawnEntities()
-     * Each tick rolls independent chances for a chest near the ship (so the
-     * big map stays findable), hazards or power-ups anywhere in the world,
-     * within the population caps. Rates scale gently with the current level.
+     * There is only ever the single hidden chest, so this only handles the
+     * interval-based seaweed growth, the rocks parked on the shoals, and the
+     * rare heart/compass power-ups. Rates scale gently with the current level.
      */
     private void spawnEntities() {
         int ww = worldW();
         int wh = worldH();
 
-        // Treasure chests: spawn within roughly 1.5 screens of the ship
-        if (chests.size() < MAX_CHESTS && Math.random() < 0.020 + level * 0.002) {
-            double cx = clampTo(ship.getX() + rnd(-1.5, 1.5) * getWidth(), 80, ww - 80);
-            double cy = clampTo(ship.getY() + rnd(-1.5, 1.5) * getHeight(), 80, wh - 80);
-            chests.add(new ChestSprite(cx, cy, (int) CHEST_SIZE));
+        // Seaweed: a new frond sprouts at a random spot at intervals (~4s)
+        spawnTimer--;
+        if (spawnTimer <= 0) {
+            if (seaweeds.size() < MAX_SEAWEED) {
+                addRandomSeaweed(ww, wh);
+            }
+            spawnTimer = SEAWEED_SPAWN_TICKS + (int) rnd(0, 30);
         }
 
         // Rocks: heavy hazard parked on the shoals anywhere in the world
@@ -291,17 +341,20 @@ class GamePanel extends JPanel {
         }
     }
 
-    // Place a rock or drifting seaweed hazard at a random world spot
+    // Place a rock hazard at a random world spot
     private void addRandomHazard(int ww, int wh) {
         double x = rnd(60, ww - 60);
         double y = rnd(60, wh - 60);
-        if (Math.random() < 0.55) {
-            hazards.add(new FloatingSprite("RocksObjectSprite", x, y, 3, false, 0, 0));
-        } else {
-            double vx = rnd(-0.35, 0.35);
-            double vy = rnd(-0.25, 0.25);
-            hazards.add(new FloatingSprite("seaweedSprite", x, y, 3, true, vx, vy));
-        }
+        hazards.add(new FloatingSprite("RocksObjectSprite", x, y, 3, false, 0, 0));
+    }
+
+    // Sprout a drifting seaweed frond at a random world spot
+    private void addRandomSeaweed(int ww, int wh) {
+        double x = rnd(60, ww - 60);
+        double y = rnd(60, wh - 60);
+        double vx = rnd(-0.35, 0.35);
+        double vy = rnd(-0.25, 0.25);
+        seaweeds.add(new FloatingSprite("seaweedSprite", x, y, 3, true, vx, vy));
     }
 
     // Place a heart or compass power-up at a random world spot
@@ -315,22 +368,27 @@ class GamePanel extends JPanel {
                 isHeart ? "heart" : "shield"));
     }
 
-    // Advance drifting hazards and flying cannonballs
+    // Advance drifting seaweed, flying cannonballs, and the chest animation
     private void moveEntities() {
         int ww = worldW();
         int wh = worldH();
         // Drifting seaweed bounces off the outer edge of the map
-        for (FloatingSprite f : hazards) {
+        for (FloatingSprite f : seaweeds) {
             f.update();
             f.bounce(ww, wh, 40);
         }
         for (Iterator<CannonballSprite> it = cannonballs.iterator(); it.hasNext(); ) {
             CannonballSprite b = it.next();
             b.update();
-            if (b.isOutOfWorld(ww) || b.getY() < -40 || b.getY() > wh + 40) {
+            // The ball stays visible until it sails past the edge of the
+            // screen (or the world boundary if it gets there first)
+            double sx = toScreenX(b.getX());
+            if (b.isOutOfWorld(ww) || sx < -40 || sx > getWidth() + 40) {
                 it.remove();
             }
         }
+        // Retire the chest once its opening animation has finished
+        chests.removeIf(ChestSprite::isOpenedAndDone);
     }
 
     /*
@@ -345,23 +403,23 @@ class GamePanel extends JPanel {
 
     /*
      * handleCollisions()
-     * Cannonballs vs chests/hazards first, then the ship's hit-box against
-     * every chest, power-up, and hazard.
+     * Cannonballs vs the chest/hazards first, then the ship's hit-box
+     * against the chest, the seaweed (slowdown), power-ups, and rock hazards.
      */
     private void handleCollisions() {
-        // Cannonballs blast hazards and knock chests loose for points
+        // Cannonballs blast hazards and spring the hidden chest's lid
         for (Iterator<CannonballSprite> bi = cannonballs.iterator(); bi.hasNext(); ) {
             CannonballSprite b = bi.next();
             Rectangle ballBox = rectAround(b.getX(), b.getY(),
                     b.getRadius() * 2.4, b.getRadius() * 2.4);
 
             boolean hit = false;
-            for (Iterator<ChestSprite> ci = chests.iterator(); ci.hasNext() && !hit; ) {
-                ChestSprite c = ci.next();
-                if (ballBox.intersects(rectAround(c.getX(), c.getY(),
-                        CHEST_SIZE * 0.8, CHEST_SIZE * 0.55))) {
-                    ci.remove();
-                    score += 10;
+            for (ChestSprite c : chests) {
+                if (!c.isOpening()
+                        && ballBox.intersects(rectAround(c.getX(), c.getY(),
+                        c.getScaledWidth() * 0.8, c.getScaledHeight() * 0.8))) {
+                    c.startOpening();
+                    score += 100;
                     hit = true;
                 }
             }
@@ -373,6 +431,14 @@ class GamePanel extends JPanel {
                     hit = true;
                 }
             }
+            for (Iterator<FloatingSprite> si = seaweeds.iterator(); si.hasNext() && !hit; ) {
+                FloatingSprite sw = si.next();
+                if (ballBox.intersects(rectAround(sw.getX(), sw.getY(),
+                        sw.getScaledWidth() * 0.7, sw.getScaledHeight() * 0.7))) {
+                    si.remove();
+                    hit = true;
+                }
+            }
             if (hit) {
                 bi.remove();
             }
@@ -380,13 +446,21 @@ class GamePanel extends JPanel {
 
         Rectangle shipBox = shipHitbox();
 
-        // Chests -> score
-        for (Iterator<ChestSprite> it = chests.iterator(); it.hasNext(); ) {
-            ChestSprite c = it.next();
-            if (shipBox.intersects(rectAround(c.getX(), c.getY(),
-                    CHEST_SIZE * 0.8, CHEST_SIZE * 0.55))) {
-                it.remove();
-                score += 10;
+        // Sailing over the hidden chest: opens the lid, then it leaves
+        for (ChestSprite c : chests) {
+            if (!c.isOpening()
+                    && shipBox.intersects(rectAround(c.getX(), c.getY(),
+                    c.getScaledWidth() * 0.8, c.getScaledHeight() * 0.8))) {
+                c.startOpening();
+                score += 100;
+            }
+        }
+
+        // Seaweed: grazing a frond tangles the rigging and slows the ship 4s
+        for (FloatingSprite sw : seaweeds) {
+            if (shipBox.intersects(rectAround(sw.getX(), sw.getY(),
+                    sw.getScaledWidth() * 0.7, sw.getScaledHeight() * 0.7))) {
+                slowTicks = SLOW_TICKS;
             }
         }
 
@@ -489,6 +563,9 @@ class GamePanel extends JPanel {
         for (FloatingSprite f : hazards) {
             f.draw(g2, toScreenX(f.getX()), toScreenY(f.getY()), w, h);
         }
+        for (FloatingSprite sw : seaweeds) {
+            sw.draw(g2, toScreenX(sw.getX()), toScreenY(sw.getY()), w, h);
+        }
         for (FloatingSprite p : powerups) {
             p.draw(g2, toScreenX(p.getX()), toScreenY(p.getY()), w, h);
         }
@@ -524,17 +601,20 @@ class GamePanel extends JPanel {
             g2.fillOval((int) (-camX * 0.05 - 120 + off), (int) (y - 24), w + 480, 48);
         }
 
-        // Glints: small pixel dashes at a fixed world lattice, rippling
-        g2.setColor(new Color(170, 220, 255, 60));
-        double grid = 64;
-        long phase = wavePhase / 8;
-        for (double gy = Math.floor(camY / grid) * grid; gy < camY + h + grid; gy += grid) {
-            for (double gx = Math.floor(camX / grid) * grid; gx < camX + w + grid; gx += grid) {
-                int jitter = (int) ((long) (gx * 31 + gy * 17 + phase * 7) % 24) - 12;
-                double sx = gx - camX + jitter;
-                double sy = gy - camY + ((int) ((long) (gx * 13 + gy * 29) % 20) - 10);
-                g2.fillRect((int) sx, (int) sy, 14, 3);
+        // Glints: white pixel dashes at random scattered world positions
+        // (no lattice), each rippling in place on its own phase
+        g2.setColor(new Color(190, 230, 255, 85));
+        double phase = wavePhase * 0.06;
+        for (double[] gl : glints) {
+            double sx = gl[0] - camX;
+            double sy = gl[1] - camY;
+            if (sx < -30 || sx > w + 30 || sy < -30 || sy > h + 30) {
+                continue;  // off screen
             }
+            double shimmer = 0.55 + 0.45 * Math.sin(phase + gl[3]);
+            int len = (int) (gl[2] * shimmer);
+            g2.fillRect((int) sx, (int) (sy + Math.sin(phase * 0.7 + gl[3]) * 2),
+                    Math.max(2, len), 3);
         }
     }
 
@@ -563,6 +643,16 @@ class GamePanel extends JPanel {
         }
 
         active.draw(g2, sx, sy, getWidth(), getHeight());
+
+        // Tangled in seaweed: a few green wisps cling to the hull
+        if (slowTicks > 0) {
+            g2.setColor(new Color(60, 150, 70, 160));
+            int sw = active.getScaledWidth();
+            int sh = active.getScaledHeight();
+            g2.fillOval((int) (sx - sw * 0.45), (int) (sy + sh * 0.28), 14, 8);
+            g2.fillOval((int) (sx + sw * 0.12), (int) (sy + sh * 0.34), 10, 7);
+            g2.fillOval((int) (sx - sw * 0.2), (int) (sy + sh * 0.4), 8, 6);
+        }
     }
 
     /*
@@ -587,12 +677,23 @@ class GamePanel extends JPanel {
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
             g2.drawString("SHIELD " + ((shieldTicks * TICK_MS) / 1000 + 1) + "s", 14, 78);
         }
+        if (slowTicks > 0) {
+            g2.setColor(new Color(120, 220, 130));
+            g2.setFont(new Font("SansSerif", Font.BOLD, 16));
+            g2.drawString("SEAWEED SLOWED " + ((slowTicks * TICK_MS) / 1000 + 1) + "s", 14, 102);
+        }
+        if (chests.isEmpty() && score > 0) {
+            g2.setColor(new Color(242, 193, 78));
+            g2.setFont(new Font("SansSerif", Font.BOLD, 16));
+            g2.drawString("TREASURE CLAIMED!", 14, 126);
+        }
     }
 
     /*
      * drawMinimap()
      * Bottom-right corner: the whole 4x world shrunk down, showing the
-     * view rectangle, the ship, and nearby chests so players can navigate.
+     * view rectangle, the ship, and hazards so players can navigate. The
+     * hidden treasure chest deliberately does NOT appear here.
      */
     private void drawMinimap(Graphics2D g2, int w, int h) {
         int mapW = 160;
@@ -607,14 +708,14 @@ class GamePanel extends JPanel {
         g2.setColor(new Color(70, 140, 190));
         g2.drawRect(mx - 2, my - 2, mapW + 4, mapH + 4);
 
-        // Chests as gold dots, hazards as red dots
-        g2.setColor(new Color(242, 193, 78));
-        for (ChestSprite c : chests) {
-            g2.fillRect(mx + (int) (c.getX() * kx) - 1, my + (int) (c.getY() * ky) - 1, 3, 3);
-        }
+        // Rocks as red dots, seaweed as green dots (the chest stays hidden)
         g2.setColor(new Color(220, 90, 80));
         for (FloatingSprite f : hazards) {
             g2.fillRect(mx + (int) (f.getX() * kx), my + (int) (f.getY() * ky), 2, 2);
+        }
+        g2.setColor(new Color(80, 200, 110));
+        for (FloatingSprite sw : seaweeds) {
+            g2.fillRect(mx + (int) (sw.getX() * kx), my + (int) (sw.getY() * ky), 2, 2);
         }
 
         // The current view window
@@ -654,6 +755,7 @@ class GamePanel extends JPanel {
      */
     private void resetGame() {
         hazards.clear();
+        seaweeds.clear();
         powerups.clear();
         chests.clear();
         cannonballs.clear();
@@ -665,6 +767,8 @@ class GamePanel extends JPanel {
         fireCooldown = 0;
         invulnTicks = 0;
         shieldTicks = 0;
+        slowTicks = 0;
+        spawnTimer = SEAWEED_SPAWN_TICKS;
         ship.setFlipped(false);
         shootShip.setFlipped(false);
         ship.setX(worldW() / 2.0);

@@ -54,8 +54,10 @@ class CannonballSprite implements Sprite {
      */
     @Override
     public void draw(Graphics2D g, double xx, double yy, int frameW, int frameH) {
-        this.x = xx;
-        this.y = yy;
+        // xx/yy are the SCREEN position from the camera; the internal x/y
+        // stay world coordinates so update() keeps the ball on its course
+        double x = xx;
+        double y = yy;
 
         // Smoke streak: fades backwards along the travel direction
         int dir = vx < 0 ? 1 : -1;

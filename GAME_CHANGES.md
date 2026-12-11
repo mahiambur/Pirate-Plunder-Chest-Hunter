@@ -88,7 +88,86 @@ java -cp out Main
 Verified this session: compiles clean (only the pre-existing `serial`
 lint warnings); an 8-second GUI launch produced no exceptions.
 
-## the task asked of AI 
+---
+
+## ⚓ Session 2 (December 11, 2026) — bobbing, one hidden chest, seaweed slow-down
+
+### 1. Ship bobbing
+
+- `PixelSprite` bob amplitude now scales with sprite height
+  (`max(3, scaledH * 0.06)` ≈ 8px for the 128px ship, step 0.11) instead of a
+  fixed 3px.
+- The ship (and firing) sprites were constructed with `bobbing=false`; they are
+  now `true`, so the hull visibly rocks on the swell while sailing.
+
+### 2. Water line is scattered, not a grid
+
+- `drawOcean`'s glint lattice (64px grid with modulo jitter) is gone. `seedWorld`
+  now fills a `glints` list of ~`worldW*worldH/13000` entries
+  `{worldX, worldY, length, phase}` at fully random positions; each white dash
+  ripples on its own sine phase with random length/position drift.
+
+### 3. One hidden treasure chest with a sprite + opening animation
+
+- New PNG asset folder **`chestSprite/`** (6 frames, 32×32, `sprite_chest0..5`):
+  closed chest → 4 lid-raising frames → open chest with gold and sparkles.
+- `ChestSprite` **rewritten to extend `PixelSprite`** (loads `chestSprite/`,
+  bobs, frozen closed frame until touched). `startOpening()` plays the lid
+  one-shot at 4 ticks/frame, holds the open frame 40 ticks, then
+  `isOpenedAndDone()` lets the panel retire it. Chest is `scale 3` → 96px,
+  matching the old `CHEST_SIZE`.
+- `seedWorld` places **exactly one** chest at a random corner zone (6–18% or
+  82–94% of world in each axis, i.e. far from the center start), plus 3 static
+  rock patches nearby to camouflage it. All chest respawning removed.
+  Touching or shooting it = `startOpening()` + **+100** score (once).
+- Minimap deliberately **does not** show the chest (it is the hidden goal);
+  hazards/seaweed dots remain.
+- `PixelSprite` gained `setFrameIndex(int)` for one-shot animations.
+
+### 4. Hull flips with A/D
+
+- Pixel inspection proved the unflipped hull art **faces LEFT** (cannon/sail
+  tip lean left, muzzle flash in `pirateSpriteShoot` fires left). So:
+  `A`/LEFT → `setFlipped(false)`, `D`/RIGHT → `setFlipped(true)` (flip now
+  happens on horizontal sailing, arrows kept as bonus).
+
+### 5. Cannonball fixes
+
+- Direction was backwards (`dir = flipped ? -1 : 1` with left-facing art): now
+  `dir = flipped ? +1 : -1` so the ball leaves the visible muzzle.
+- Speed `14 → 9` px/tick.
+- `CannonballSprite.draw` no longer writes screen coords back into `x/y` (the
+  old write-back corrupted world position every repaint, and with the camera
+  moving it could teleport/cull the ball early). Removal now happens when the
+  ball crosses the **screen** edges (`±40`), so it stays visible until the
+  screen edge (or world edge first).
+
+### 6. Seaweed on intervals, slows the ship 4s
+
+- Seaweed removed from `hazards`/`addRandomHazard`; new `seaweeds` list +
+  `addRandomSeaweed`. One frond sprouts at a random world spot every
+  `SEAWEED_SPAWN_TICKS=60` ticks (~4s, +0–30 jitter), cap `MAX_SEAWEED=12`,
+  plus 4 seeded at start. They drift/bounce like before, are drawn, are
+  shootable (cleared by cannonballs), and show as green minimap dots.
+- Touching seaweed sets `slowTicks = SLOW_TICKS = 63` ticks (~4s):
+  ship speed × `SLOW_FACTOR = 0.35`, green wisp overlay on the hull, and a
+  "SEAWEED SLOWED Ns" HUD line (below the shield line). No life lost.
+
+### 7. Constants removed/changed
+
+- Removed: `MAX_CHESTS`, `CHEST_SIZE` (→ `CHEST_SCALE = 3`).
+- Added: `SLOW_FACTOR=0.35`, `SLOW_TICKS=63`, `CHEST_SCALE=3`,
+  `MAX_SEAWEED=12`, `SEAWEED_SPAWN_TICKS=60`. `CANNONBALL_SPEED=9`.
+- New fields: `seaweeds`, `glints`, `slowTicks`, `spawnTimer`.
+
+### 8. Verification this session
+
+- Clean compile of all 7 sources; 10-second GUI launch, zero exceptions.
+- Headless logic test (`/tmp/LogicTest.java`, package-private access):
+  chest one-shot open sequence timing, ship bob travel ≈14px, cannonball
+  negative-vx travel — all passing.
+
+## the task asked of AI
 scrap the code that is the main game right now, create a new game similar structure to that example, and use the sprites in the folders in the code. use the entry screen BG as the first screen that a user sees. place buttons on the two buttons in the image, start and instructions. Clicking that button takes the user to the main game screen which is yet to be made
 
 

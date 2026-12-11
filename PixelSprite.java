@@ -119,11 +119,13 @@ class PixelSprite implements Sprite {
             }
         }
 
-        // Optional gentle bobbing on the y axis
+        // Optional gentle bobbing on the y axis, scaled to the sprite size
+        // so big sprites (the ship) rock noticeably while small ones only sway
         int bobOffset = 0;
         if (this.bobbing) {
-            this.bobStep += 0.08;
-            bobOffset = (int) (Math.sin(this.bobStep) * 3);
+            this.bobStep += 0.11;
+            double amp = Math.max(3.0, getScaledHeight() * 0.06);
+            bobOffset = (int) (Math.sin(this.bobStep) * amp);
         }
 
         BufferedImage img = frames.get(this.frameIndex);
@@ -182,6 +184,15 @@ class PixelSprite implements Sprite {
     // Rewind the animation to the first frame (used for one-shot firing anim)
     public void resetFrame() {
         this.frameIndex = 0;
+        this.tick = 0;
+    }
+
+    // Jump to a specific frame (used for the one-shot chest opening anim)
+    public void setFrameIndex(int index) {
+        if (frames.isEmpty()) {
+            return;
+        }
+        this.frameIndex = Math.max(0, Math.min(frames.size() - 1, index));
         this.tick = 0;
     }
 
