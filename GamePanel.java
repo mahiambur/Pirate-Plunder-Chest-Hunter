@@ -41,7 +41,9 @@ import javax.swing.*;
  * a victory card, losing every life ends it on a game-over card; either
  * card shows the elapsed voyage time, tracked by a running HUD timer
  * since the voyage began. ENTER restarts from either card. A HOME button
- * at the bottom of the screen sails back to the title page.
+ * at the bottom of the screen sails back to the title page, and a DEMO
+ * SKIP button at the top right jumps the voyage straight to the next
+ * level (or to the victory card on the final level) for quick demos.
  *
  * @author Purdue CS
  * @version December 11, 2026
@@ -87,14 +89,14 @@ class GamePanel extends JPanel {
     // Enemy warships: chase the player and fire life-taking cannonballs
     private static final int ENEMY_SCALE = 3;           // 32px art * 3 = 96px hull
     private static final double ENEMY_SPEED = 3.2;      // px per tick, slower than the ship
-    private static final double ENEMY_SPEED_L2 = 5.0;   // px per tick from level 2 on
+    private static final double ENEMY_SPEED_L2 = 6.8;   // px per tick from level 2 on: they outrun you
     private static final int MAX_ENEMIES = 6;
     private static final int ENEMY_SPAWN_TICKS = 120;   // a new raider every ~8s
     private static final int ENEMY_FIRE_TICKS = 70;     // ~4.5s between enemy volleys
     private static final int ENEMY_FIRE_TICKS_L2 = 38;  // ~2.4s between volleys, level 2 on
     private static final int ENEMY_RANGE = 420;         // enemy guns reach (px)
     private static final double ENEMY_BALL_SPEED = 5.2; // px per tick, dodgeable
-    private static final double ENEMY_BALL_SPEED_L2 = 7.0; // level 2: quicker shots
+    private static final double ENEMY_BALL_SPEED_L2 = 11.5; // levels 2-3: screaming shot
     private static final int ENEMY_MIN_DIST = 150;      // raiders heave to off the hull
     private static final int ENEMY_KILL_SCORE = 25;     // one cannonball = one wreck
     private static final int FIRST_ENEMY_DELAY = 90;    // grace period before raiders
@@ -112,6 +114,12 @@ class GamePanel extends JPanel {
     // HOME button hit area (bottom-center of the screen)
     private static final int HOME_BTN_W = 120;
     private static final int HOME_BTN_H = 34;
+
+    // DEMO SKIP button hit area (top-right corner of the screen): jumps the
+    // voyage to the next level (or straight to the victory card at the end)
+    private static final int DEMO_BTN_W = 128;
+    private static final int DEMO_BTN_H = 28;
+    private static final int DEMO_BTN_PAD = 10;
 
     // ---- Ship sprites -----------------------------------------------------
     private final PixelSprite ship;               // normal sailing frames
@@ -769,6 +777,27 @@ class GamePanel extends JPanel {
     }
 
     /*
+     * skipLevel()
+     * DEMO SKIP button: jumps straight to the next seeded map (or to the
+     * victory card on the final level) without hunting for the chest. A
+     * skip during the lid cheer resolves instantly; the voyage timer keeps
+     * running, and end cards ignore the button.
+     */
+    private void skipLevel() {
+        if (state == LEVEL_CLEAR) {
+            cheerTicks = 0;
+            advanceLevel();
+        } else if (state == PLAYING) {
+            if (level >= FINAL_LEVEL) {
+                finalTicks = elapsedTicks;
+                state = VICTORY;
+            } else {
+                advanceLevel();
+            }
+        }
+    }
+
+    /*
      * takeHit()
      * Shared damage routine: one life, a fresh blinking grace window, and
      * game over when the last heart is spent.
@@ -954,8 +983,9 @@ class GamePanel extends JPanel {
 
     /*
      * drawHud()
-     * Score and level at the top-left, hearts at the top-right, a compass
-     * countdown marker while the reveal is active, and the HOME button.
+     * Score and level at the top-left, the DEMO SKIP button at the top
+     * right with the hearts just beneath it, a compass countdown marker
+     * while the reveal is active, and the HOME button.
      */
     private void drawHud(Graphics2D g2, int w) {
         g2.setColor(Color.WHITE);
@@ -973,10 +1003,11 @@ class GamePanel extends JPanel {
             g2.setColor(Color.WHITE);
         }
 
-        // Hearts: one icon per remaining life, right-aligned
+        // Hearts: one icon per remaining life, right-aligned under the
+        // DEMO SKIP button
         for (int i = 0; i < lives; i++) {
             double hx = w - 44 - i * 70;
-            heartIcon.draw(g2, hx, 30, w, getHeight());
+            heartIcon.draw(g2, hx, 76, w, getHeight());
         }
 
         int noteY = (shotsLeft == UNLIMITED_SHOTS) ? 104 : 130;
@@ -1011,12 +1042,32 @@ class GamePanel extends JPanel {
         g2.drawString(homeMsg,
                 hb.x + (hb.width - g2.getFontMetrics().stringWidth(homeMsg)) / 2,
                 hb.y + (hb.height + g2.getFontMetrics().getAscent()) / 2 - 2);
+
+        // DEMO SKIP button: jumps the voyage to the next level (or the
+        // victory card on the final level) for quick demos
+        Rectangle db = demoSkipButtonRect();
+        g2.setColor(new Color(4, 20, 38, 200));
+        g2.fill(db);
+        g2.setColor(new Color(242, 193, 78));
+        g2.draw(db);
+        g2.setColor(new Color(242, 224, 170));
+        g2.setFont(new Font("SansSerif", Font.BOLD, 14));
+        String skipMsg = "DEMO SKIP";
+        g2.drawString(skipMsg,
+                db.x + (db.width - g2.getFontMetrics().stringWidth(skipMsg)) / 2,
+                db.y + (db.height + g2.getFontMetrics().getAscent()) / 2 - 2);
     }
 
     // The HOME button's hit area, centered at the bottom of the screen
     private Rectangle homeButtonRect() {
         return rectAround(getWidth() / 2.0,
                 getHeight() - HOME_BTN_H / 2.0 - 8, HOME_BTN_W, HOME_BTN_H);
+    }
+
+    // The DEMO SKIP button's hit area, tucked into the top-right corner
+    private Rectangle demoSkipButtonRect() {
+        return new Rectangle(getWidth() - DEMO_BTN_PAD - DEMO_BTN_W, 8,
+                DEMO_BTN_W, DEMO_BTN_H);
     }
 
     /*
@@ -1227,7 +1278,8 @@ class GamePanel extends JPanel {
 
     /*
      * MouseHandler
-     * Clicks on the HOME button sail back to the entry screen; hovering it
+     * Clicks on the HOME button sail back to the entry screen, and clicks
+     * on the DEMO SKIP button jump to the next level; hovering either one
      * shows the hand cursor.
      */
     private class MouseHandler extends MouseAdapter {
@@ -1235,12 +1287,16 @@ class GamePanel extends JPanel {
         public void mouseClicked(MouseEvent e) {
             if (homeButtonRect().contains(e.getPoint())) {
                 goHome();
+            } else if (demoSkipButtonRect().contains(e.getPoint())) {
+                skipLevel();
             }
         }
 
         @Override
         public void mouseMoved(MouseEvent e) {
-            setCursor(homeButtonRect().contains(e.getPoint())
+            Point pt = e.getPoint();
+            setCursor(homeButtonRect().contains(pt)
+                    || demoSkipButtonRect().contains(pt)
                     ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                     : Cursor.getDefaultCursor());
         }

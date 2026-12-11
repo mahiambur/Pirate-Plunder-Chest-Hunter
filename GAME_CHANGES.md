@@ -620,3 +620,60 @@ java -cp out Main
 - Regression: `NewFeatureTest` updated for the chest-driven win (still
   passing, plus the frozen-timer check), `FeatureTest` 19/19, `LogicTest`,
   `ChestTest` all green.
+
+---
+
+## ⚔️ Session 6 (December 11, 2026) — faster level-2/3 raiders + DEMO SKIP button
+
+### 1. Levels 2–3: raiders sail and shoot much faster
+
+- `ENEMY_SPEED_L2` 5.0 → **6.8** px/tick: from level 2 on, the warships
+  actually outrun the player's 6 px/tick ship, so disengaging takes
+  deliberate maneuvering instead of just outpacing them.
+- `ENEMY_BALL_SPEED_L2` 7.0 → **11.5** px/tick: the red shot now crosses
+  the ~420 px gun range in under 40 ticks (~2.5s) and barely leaves time
+  to dodge. Level 3 keeps the same boosted values (both helpers are
+  `level >= 2` checks), on top of its 10-shot ammo cap.
+- Comments on the constants updated; no logic changes needed —
+  `enemySpeed()`/`enemyBallSpeed()` already drive every spawn and volley.
+
+### 2. DEMO SKIP button (top-right HUD)
+
+- New gold-outlined **DEMO SKIP** button (`DEMO_BTN_W/H = 128×28`,
+  10 px inset from the corner) painted in `drawHud()` via a new
+  `demoSkipButtonRect()` hit area; hand cursor on hover alongside HOME.
+- `skipLevel()` runs on click:
+  - While `PLAYING`: level 1→2 or 2→3 reuses `advanceLevel()` directly —
+    brand-new seeded map, ship back at the world center, difficulty
+    banner — skipping the chest hunt and the lid cheer entirely. On the
+    final level it instead freezes the timer and shows the VICTORY card,
+    so a demo can always end on the win screen.
+  - During `LEVEL_CLEAR` (cheer playing out): zeroes `cheerTicks` and
+    advances immediately.
+  - On the GAME_OVER/VICTORY cards: no-op (ENTER/HOME still handle
+    those). The voyage timer keeps counting across skips, as it always
+    has between levels.
+- Hearts moved down (y 30 → 76) so they never sit under the button; the
+  ammo/compass/seaweed notes on the left are untouched.
+- `GamePanel` class javadoc extended with the DEMO SKIP behavior.
+
+### 3. File inventory now
+
+| File | Status |
+| --- | --- |
+| `GamePanel.java` | **Updated** — boosted `ENEMY_SPEED_L2`/`ENEMY_BALL_SPEED_L2`, `demoSkipButtonRect()` + `skipLevel()` + HUD button paint, mouse click/hover wiring, hearts shifted down |
+| Others | Unchanged |
+
+### 4. Verification this session
+
+- Clean compile of all sources; existing suites all still green:
+  `LevelTest` (its speed/ball checks are relative, so the new constants
+  pass), `NewFeatureTest`, `FeatureTest`, `LogicTest`, `ChestTest`.
+- New headless suite (`/tmp/DemoSkipTest.java`, 15/15): button sits in
+  the top-right and never overlaps HOME, mid-play skip re-seeds and
+  centers the ship one level up, exact 6.8/11.5 constants at levels 2–3,
+  cheer-state skip advances instantly and clears `cheerTicks`, final-
+  level skip freezes the timer into VICTORY, end-card skip is a no-op,
+  reset still returns to level 1. The harness stops the Swing timer and
+  invokes helpers on the EDT to avoid racing `paintComponent`.
+- Live GUI launch: ~8 seconds running with zero exceptions.
