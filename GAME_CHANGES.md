@@ -542,3 +542,81 @@ java -cp out Main
   HOME button geometry, `goHome()` callback.
 - Regression suites still green: `FeatureTest` 19/19, `LogicTest` all
   passing.
+
+---
+
+## 🏴‍☠️ Session 5 (December 11, 2026) — chest-claimed levels, ammo cap, voyage timer
+
+### 1. Levels are now reached by claiming the treasure chest
+
+- The old `1 + score / 100` auto-leveling was removed. Claiming the chest
+  (`collectChest()`, +100 as before) now runs the whole progression:
+  - Levels 1–2: the game enters the new `LEVEL_CLEAR` state. The lid
+    animation plays out for `CHEER_TICKS = 55` (~3.5s, the only thing the
+    loop does in that state is tick the banner/cheer counters), then
+    `advanceLevel()` fires.
+  - `advanceLevel()` clears and re-seeds the entire map (scenery, glints,
+    hazards, seaweed, power-ups, a brand-new hidden chest), moves the ship
+    back to its world-center starter position, wipes projectiles, enemies,
+    slowdowns and the compass reveal, resets the spawn timers, shows the
+    level banner, and returns to `PLAYING`. The score carries over.
+  - Level 3 is `FINAL_LEVEL`: claiming that chest freezes the timer and
+    ends the voyage on the victory card.
+- `update()` now short-circuits for `LEVEL_CLEAR` (cheer countdown) before
+  the `state != PLAYING` bail, so the open lid still animates between maps.
+
+### 2. Level 2: enemies sail AND shoot faster
+
+- `enemySpeed()` still returns `ENEMY_SPEED_L2 = 5.0` (vs 3.2).
+- New `enemyFireTicks()` → `ENEMY_FIRE_TICKS_L2 = 38` (~2.4s) vs 70 from
+  level 2 on; it drives both the initial volley stagger in `addEnemyShip()`
+  and the reload in the chase loop.
+- New `enemyBallSpeed()` → `ENEMY_BALL_SPEED_L2 = 7.0` (vs 5.2): the red
+  shot itself flies faster too.
+
+### 3. Level 3: only 10 cannon shots
+
+- `shotsLeft` ammo counter: `UNLIMITED_SHOTS = -1` on levels 1–2, refilled
+  to `L3_SHOTS = 10` by `advanceLevel()` whenever level ≥ 3.
+- `fireCannon()` refuses to fire at 0 (no animation, no ball); each real
+  shot decrements the counter. The HUD prints "Shots: N" (turning coral at
+  ≤ 3) only while capped. Ammo does NOT refresh between the level-2→3
+  transitions since level 3 is the final map.
+
+### 4. Running voyage timer
+
+- `elapsedTicks` increments once per playing tick in `update()` (it keeps
+  counting across level transitions and the cheer pause, but not during
+  game over/victory). The HUD shows "Time: m:ss" under the level line.
+- `finalTicks` snapshots the timer when the game ends — on `VICTORY` in
+  `collectChest()` and on `GAME_OVER` in `takeHit()` — and the shared end
+  card prints "Voyage time: m:ss" (`formatTime()`).
+- `resetGame()` zeroes both counters (and `shotsLeft`/`cheerTicks`);
+  ENTER/HOME/START always begin a fresh timed run.
+
+### 5. HUD/banner polish
+
+- Banner text is now level-aware: "ENEMIES SAIL AND SHOOT FASTER!" (L2)
+  vs "ONLY 10 CANNON SHOTS!" (L3).
+- HUD note stack (compass / seaweed / claimed) shifted below the new
+  Time and Shots lines to avoid overlap.
+- `drawEndCard` only shows for `GAME_OVER`/`VICTORY` (the `LEVEL_CLEAR`
+  cheer is not an end card).
+
+### 6. File inventory now
+
+| File | Status |
+| --- | --- |
+| `GamePanel.java` | **Updated** — `LEVEL_CLEAR`/`advanceLevel()` chest-driven levels, `enemyFireTicks()`/`enemyBallSpeed()`, `shotsLeft` ammo, `elapsedTicks`/`finalTicks` timer + `formatTime()`, HUD/banner/end-card changes |
+| Others | Unchanged |
+
+### 7. Verification this session
+
+- Clean compile of all 11 sources; 8-second GUI launch, zero exceptions.
+- New headless suite (`/tmp/LevelTest.java`): claim→LEVEL_CLEAR→re-seeded
+  map + center reset, level-2 speed/fire/ball increases, level-3 10-shot
+  cap with no fire at 0, final claim sets VICTORY + freezes the timer,
+  `formatTime` shape, reset clears timer/ammo/level.
+- Regression: `NewFeatureTest` updated for the chest-driven win (still
+  passing, plus the frozen-timer check), `FeatureTest` 19/19, `LogicTest`,
+  `ChestTest` all green.

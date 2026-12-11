@@ -32,10 +32,16 @@ import javax.swing.*;
  * at the hidden chest, updating live from the sprites' relative positions
  * as the ship sails. Seaweed
  * sprouts at random intervals across the sea; grazing it tangles the
- * rigging and slows the ship for 4 seconds. Hearts grant an extra life,
- * claiming the treasure ends the voyage on a victory card, losing every
- * life ends it on a game-over card, and ENTER restarts from either. A
- * HOME button at the bottom of the screen sails back to the title page.
+ * rigging and slows the ship for 4 seconds. Hearts grant an extra life.
+ * The voyage runs through three levels, and a new level is reached by
+ * CLAIMING THE TREASURE CHEST: the lid opens, then the map is re-seeded
+ * and the ship returns to its center start with added difficulty. Level
+ * 2 sends faster-sailing, faster-shooting raiders; level 3 caps the hold
+ * at 10 cannon shots. Claiming the chest on level 3 finishes the game on
+ * a victory card, losing every life ends it on a game-over card; either
+ * card shows the elapsed voyage time, tracked by a running HUD timer
+ * since the voyage began. ENTER restarts from either card. A HOME button
+ * at the bottom of the screen sails back to the title page.
  *
  * @author Purdue CS
  * @version December 11, 2026
@@ -67,6 +73,10 @@ class GamePanel extends JPanel {
     private static final int COMPASS_MIN_TICKS = 47;   // ~3s compass reveal
     private static final int COMPASS_MAX_TICKS = 78;   // ~5s compass reveal
     private static final int BANNER_TICKS = 90;        // level-up banner time
+    private static final int CHEER_TICKS = 55;         // lid animation before the new map
+    private static final int FINAL_LEVEL = 3;          // claiming the chest here wins
+    private static final int L3_SHOTS = 10;            // cannonballs allowed from level 3
+    private static final int UNLIMITED_SHOTS = -1;     // levels 1-2: no ammo cap
 
     // Entity population caps so the big world stays lively but cheap
     private static final int MAX_HAZARDS = 40;
@@ -81,8 +91,10 @@ class GamePanel extends JPanel {
     private static final int MAX_ENEMIES = 6;
     private static final int ENEMY_SPAWN_TICKS = 120;   // a new raider every ~8s
     private static final int ENEMY_FIRE_TICKS = 70;     // ~4.5s between enemy volleys
+    private static final int ENEMY_FIRE_TICKS_L2 = 38;  // ~2.4s between volleys, level 2 on
     private static final int ENEMY_RANGE = 420;         // enemy guns reach (px)
     private static final double ENEMY_BALL_SPEED = 5.2; // px per tick, dodgeable
+    private static final double ENEMY_BALL_SPEED_L2 = 7.0; // level 2: quicker shots
     private static final int ENEMY_MIN_DIST = 150;      // raiders heave to off the hull
     private static final int ENEMY_KILL_SCORE = 25;     // one cannonball = one wreck
     private static final int FIRST_ENEMY_DELAY = 90;    // grace period before raiders
@@ -95,6 +107,7 @@ class GamePanel extends JPanel {
     private static final int PLAYING = 0;
     private static final int GAME_OVER = 1;
     private static final int VICTORY = 2;
+    private static final int LEVEL_CLEAR = 3; // lid anim before the next map
 
     // HOME button hit area (bottom-center of the screen)
     private static final int HOME_BTN_W = 120;
@@ -141,6 +154,10 @@ class GamePanel extends JPanel {
     private int compassTicks = 0;   // countdown for the revealed HUD compass
     private int bannerTicks = 0;    // countdown for the level-up banner
     private int slowTicks = 0;      // countdown for the seaweed slowdown
+    private int cheerTicks = 0;     // lid-open celebration before the next level
+    private int shotsLeft = UNLIMITED_SHOTS; // cannon ammo (level 3 caps it at 10)
+    private long elapsedTicks = 0;  // running voyage timer, in ticks
+    private long finalTicks = 0;    // timer frozen on the end card
     private int spawnTimer = SEAWEED_SPAWN_TICKS;  // interval tracker for new weeds
     private int enemyTimer = FIRST_ENEMY_DELAY;    // interval tracker for raiders
     private double camX = 0;        // camera: world coord of the view's top-left
@@ -267,9 +284,27 @@ class GamePanel extends JPanel {
      * (entry screen showing) or after game over until the player restarts.
      */
     private void update() {
-        if (!isShowing() || state != PLAYING) {
+        if (!isShowing()) {
             return;
         }
+
+        // Between levels: the lid plays out, then the next map is seeded
+        if (state == LEVEL_CLEAR) {
+            elapsedTicks++; // the voyage clock keeps running between maps
+            wavePhase = (wavePhase + 1) % 100000;
+            if (bannerTicks > 0) {
+                bannerTicks--;
+            }
+            cheerTicks--;
+            if (cheerTicks <= 0) {
+                advanceLevel();
+            }
+            return;
+        }
+        if (state != PLAYING) {
+            return;
+        }
+        elapsedTicks++;
 
         // The world can only be laid out once the panel knows its size
         if (!worldSeeded && getWidth() > 0 && getHeight() > 0) {
@@ -307,14 +342,6 @@ class GamePanel extends JPanel {
             slowTicks--;
         }
         wavePhase = (wavePhase + 1) % 100000;
-
-        // Difficulty ramps every 100 points: from level 2 on the raiders
-        // sail faster (see enemySpeed()); a banner announces the change.
-        int newLevel = 1 + score / 100;
-        if (newLevel > level) {
-            bannerTicks = BANNER_TICKS;
-        }
-        level = newLevel;
     }
 
     /*
@@ -380,7 +407,14 @@ class GamePanel extends JPanel {
         double muzzleX = ship.getX() + dir * (ship.getScaledWidth() * 0.32);
         double muzzleY = ship.getY() + ship.getScaledHeight() * 0.08;
 
+        // Level 3 and beyond: the hold only has so many cannonballs
+        if (shotsLeft == 0) {
+            return; // dry: no shot left to fire
+        }
         cannonballs.add(new CannonballSprite(muzzleX, muzzleY, dir * CANNONBALL_SPEED));
+        if (shotsLeft != UNLIMITED_SHOTS) {
+            shotsLeft--;
+        }
         shootShip.resetFrame();
         shootTicks = SHOOT_ANIM_TICKS;
         fireCooldown = FIRE_COOLDOWN_TICKS;
@@ -455,7 +489,7 @@ class GamePanel extends JPanel {
         }
         // Stagger the opening volley so a pack does not fire in unison
         enemies.add(new EnemyShipSprite(x, y, ENEMY_SCALE,
-                (int) rnd(30, ENEMY_FIRE_TICKS)));
+                (int) rnd(30, enemyFireTicks())));
     }
 
     // Place a rock hazard at a random world spot
@@ -490,6 +524,16 @@ class GamePanel extends JPanel {
         return level >= 2 ? ENEMY_SPEED_L2 : ENEMY_SPEED;
     }
 
+    // Raiders also shoot more often from level 2 on
+    private int enemyFireTicks() {
+        return level >= 2 ? ENEMY_FIRE_TICKS_L2 : ENEMY_FIRE_TICKS;
+    }
+
+    // ...and their red cannonballs fly faster too
+    private double enemyBallSpeed() {
+        return level >= 2 ? ENEMY_BALL_SPEED_L2 : ENEMY_BALL_SPEED;
+    }
+
     // Advance drifting seaweed, flying cannonballs, enemy ships, their
     // shot, and the chest animation
     private void moveEntities() {
@@ -521,10 +565,10 @@ class GamePanel extends JPanel {
                     // Shot leaves the gunwale just below the hull's centerline
                     enemyBalls.add(new EnemyBallSprite(
                             e.getX(), e.getY() + e.getScaledHeight() * 0.06,
-                            ship.getX(), ship.getY(), ENEMY_BALL_SPEED));
+                            ship.getX(), ship.getY(), enemyBallSpeed()));
                     e.startFiring();
                 }
-                e.setFireCooldown(ENEMY_FIRE_TICKS + (int) rnd(0, 40));
+                e.setFireCooldown(enemyFireTicks() + (int) rnd(0, 40));
             }
         }
 
@@ -670,13 +714,58 @@ class GamePanel extends JPanel {
 
     /*
      * collectChest()
-     * Claiming the treasure: +100, the lid animation starts, and the voyage
-     * ends on the victory card.
+     * Claiming the treasure: +100 and the lid animation starts. On the
+     * final level the voyage ends on the victory card (with the timer
+     * frozen); otherwise the game enters LEVEL_CLEAR, and once the lid
+     * has played out, advanceLevel() re-seeds the map and sails the ship
+     * back to its starting position with added difficulty.
      */
     private void collectChest(ChestSprite c) {
         c.startOpening();
         score += 100;
-        state = VICTORY;
+        if (level >= FINAL_LEVEL) {
+            finalTicks = elapsedTicks;
+            state = VICTORY;
+        } else {
+            cheerTicks = CHEER_TICKS;
+            state = LEVEL_CLEAR;
+        }
+    }
+
+    /*
+     * advanceLevel()
+     * Runs after the lid animation: the next level begins with a freshly
+     * seeded map, the ship back at its center start, and the counters
+     * cleaned. Level 2 speeds the raiders up (see enemySpeed(),
+     * enemyFireTicks(), enemyBallSpeed()); level 3 limits the hold to
+     * L3_SHOTS cannonballs. A banner announces what changed.
+     */
+    private void advanceLevel() {
+        level++;
+        hazards.clear();
+        seaweeds.clear();
+        powerups.clear();
+        chests.clear();
+        cannonballs.clear();
+        enemies.clear();
+        enemyBalls.clear();
+        scenery.clear();
+        shootTicks = 0;
+        fireCooldown = 0;
+        invulnTicks = 0;
+        compassTicks = 0;
+        slowTicks = 0;
+        spawnTimer = SEAWEED_SPAWN_TICKS;
+        enemyTimer = FIRST_ENEMY_DELAY;
+        shotsLeft = level >= 3 ? L3_SHOTS : UNLIMITED_SHOTS;
+        ship.setX(worldW() / 2.0);
+        ship.setY(worldH() / 2.0);
+        shootShip.setX(ship.getX());
+        shootShip.setY(ship.getY());
+        seedWorld();
+        bannerTicks = BANNER_TICKS;
+        updateCamera();
+        state = PLAYING;
     }
 
     /*
@@ -691,8 +780,15 @@ class GamePanel extends JPanel {
         lives--;
         invulnTicks = INVULN_TICKS;
         if (lives <= 0) {
+            finalTicks = elapsedTicks;
             state = GAME_OVER;
         }
+    }
+
+    // Format a tick count as m:ss for the voyage timer
+    private static String formatTime(long ticks) {
+        long seconds = (ticks * TICK_MS) / 1000;
+        return (seconds / 60) + ":" + String.format("%02d", seconds % 60);
     }
 
     // ---- Geometry helpers -------------------------------------------------
@@ -787,7 +883,7 @@ class GamePanel extends JPanel {
             drawLevelBanner(g2, w, h);
         }
 
-        if (state != PLAYING) {
+        if (state == GAME_OVER || state == VICTORY) {
             drawEndCard(g2, w, h);
         }
     }
@@ -867,26 +963,40 @@ class GamePanel extends JPanel {
         g2.drawString("Score: " + score, 14, 28);
         g2.drawString("Level " + level, 14, 54);
 
+        // Running voyage timer: freezes on the end card
+        g2.drawString("Time: " + formatTime(elapsedTicks), 14, 80);
+
+        // Ammo: only shown once the levels start rationing the powder
+        if (shotsLeft != UNLIMITED_SHOTS) {
+            g2.setColor(shotsLeft <= 3 ? new Color(255, 120, 100) : Color.WHITE);
+            g2.drawString("Shots: " + shotsLeft, 14, 106);
+            g2.setColor(Color.WHITE);
+        }
+
         // Hearts: one icon per remaining life, right-aligned
         for (int i = 0; i < lives; i++) {
             double hx = w - 44 - i * 70;
             heartIcon.draw(g2, hx, 30, w, getHeight());
         }
 
+        int noteY = (shotsLeft == UNLIMITED_SHOTS) ? 104 : 130;
         if (compassTicks > 0) {
             g2.setColor(new Color(242, 224, 170));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
-            g2.drawString("COMPASS " + ((compassTicks * TICK_MS) / 1000 + 1) + "s", 14, 78);
+            noteY += 24;
+            g2.drawString("COMPASS " + ((compassTicks * TICK_MS) / 1000 + 1) + "s", 14, noteY);
         }
         if (slowTicks > 0) {
             g2.setColor(new Color(120, 220, 130));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
-            g2.drawString("SEAWEED SLOWED " + ((slowTicks * TICK_MS) / 1000 + 1) + "s", 14, 102);
+            noteY += 24;
+            g2.drawString("SEAWEED SLOWED " + ((slowTicks * TICK_MS) / 1000 + 1) + "s", 14, noteY);
         }
         if (state == VICTORY) {
             g2.setColor(new Color(242, 193, 78));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
-            g2.drawString("TREASURE CLAIMED!", 14, 126);
+            noteY += 24;
+            g2.drawString("TREASURE CLAIMED!", 14, noteY);
         }
 
         // HOME button: sails back to the title screen
@@ -986,8 +1096,9 @@ class GamePanel extends JPanel {
         g2.fillOval(mx + (int) (ship.getX() * kx) - 2, my + (int) (ship.getY() * ky) - 2, 5, 5);
     }
 
-    // Dim overlay + final score card: victory when the treasure is claimed,
-    // defeat when the last heart is spent
+    // Dim overlay + final score card: victory when the last treasure is
+    // claimed, defeat when the last heart is spent. Both show the total
+    // time the voyage took.
     private void drawEndCard(Graphics2D g2, int w, int h) {
         g2.setColor(new Color(0, 0, 0, 160));
         g2.fillRect(0, 0, w, h);
@@ -995,21 +1106,25 @@ class GamePanel extends JPanel {
         g2.setColor(state == VICTORY ? new Color(242, 193, 78) : Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 42));
         String msg = state == VICTORY ? "Treasure Claimed!" : "Game Over!";
-        g2.drawString(msg, (w - g2.getFontMetrics().stringWidth(msg)) / 2, h / 2 - 30);
+        g2.drawString(msg, (w - g2.getFontMetrics().stringWidth(msg)) / 2, h / 2 - 60);
 
         g2.setColor(Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 24));
         String scoreMsg = "Final score: " + score + "  (Level " + level + ")";
-        g2.drawString(scoreMsg, (w - g2.getFontMetrics().stringWidth(scoreMsg)) / 2, h / 2 + 14);
+        g2.drawString(scoreMsg, (w - g2.getFontMetrics().stringWidth(scoreMsg)) / 2, h / 2 - 10);
+
+        String timeMsg = "Voyage time: " + formatTime(finalTicks);
+        g2.drawString(timeMsg, (w - g2.getFontMetrics().stringWidth(timeMsg)) / 2, h / 2 + 24);
 
         String againMsg = "Press ENTER to sail again, or click HOME for the title screen";
         g2.setFont(new Font("SansSerif", Font.PLAIN, 18));
-        g2.drawString(againMsg, (w - g2.getFontMetrics().stringWidth(againMsg)) / 2, h / 2 + 54);
+        g2.drawString(againMsg, (w - g2.getFontMetrics().stringWidth(againMsg)) / 2, h / 2 + 64);
     }
 
-    // Brief gold banner shown when the voyage advances to a new level
+    // Brief gold banner shown when a new level begins
     private void drawLevelBanner(Graphics2D g2, int w, int h) {
-        String msg = "LEVEL " + level + " - ENEMIES SAIL FASTER!";
+        String msg = level >= 3 ? "LEVEL " + level + " - ONLY " + L3_SHOTS + " CANNON SHOTS!"
+                : "LEVEL " + level + " - ENEMIES SAIL AND SHOOT FASTER!";
         g2.setFont(new Font("SansSerif", Font.BOLD, 30));
         int tw = g2.getFontMetrics().stringWidth(msg);
         int bx = (w - tw) / 2 - 18;
@@ -1045,6 +1160,10 @@ class GamePanel extends JPanel {
         compassTicks = 0;
         bannerTicks = 0;
         slowTicks = 0;
+        cheerTicks = 0;
+        shotsLeft = UNLIMITED_SHOTS;
+        elapsedTicks = 0;
+        finalTicks = 0;
         spawnTimer = SEAWEED_SPAWN_TICKS;
         enemyTimer = FIRST_ENEMY_DELAY;
         ship.setFlipped(false);
