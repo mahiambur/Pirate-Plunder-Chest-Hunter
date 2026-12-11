@@ -465,3 +465,80 @@ java -cp out Main
   animation, enemy chase/heave-to/flash-cycle, enemy ball aiming, all 8
   compass octants, one-hit enemy kill (+25), enemy ball life cost and
   invulnerability — 19/19 checks passing.
+
+---
+
+## 🗺️ Session 4 (December 11, 2026) — faster raids, level 2, victory card, timed compass, HOME button
+
+### 1. Enemies spawn more often
+
+- `ENEMY_SPAWN_TICKS` 260 → **120** (~8s between raiders), the per-level
+  ramp now bottoms out at 45 ticks instead of 90, the jitter shrank to
+  `+rnd(0, 40)`, `FIRST_ENEMY_DELAY` 200 → **90**, and `MAX_ENEMIES`
+  5 → **6**.
+
+### 2. Level 2: faster enemies
+
+- New `ENEMY_SPEED_L2 = 5.0` px/tick vs the level-1 `ENEMY_SPEED = 3.2`.
+  `enemySpeed()` picks the value from the current level, and the chase
+  loop in `moveEntities()` now calls it per frame. The voyage reaches
+  level 2 at 100 points (existing `1 + score / 100` formula), and a gold
+  "LEVEL 2 — ENEMIES SAIL FASTER!" banner (`drawLevelBanner`,
+  `BANNER_TICKS = 90`) flashes whenever the level increments.
+
+### 3. End-of-game (victory) screen
+
+- New state `VICTORY = 2`. Claiming the chest — by sailing over it or
+  blasting it — routes through `collectChest()`: +100, lid animation,
+  and `state = VICTORY`, so the voyage ends the moment the treasure is
+  secured. `update()` halts for any state other than `PLAYING`, and the
+  old game-over card became `drawEndCard()`, shared by both endings:
+  golden "Treasure Claimed!" vs white "Game Over!", final score, and
+  "Press ENTER to sail again, or click HOME for the title screen".
+  `takeHit()` is guarded so nothing scores or dies after the end card.
+
+### 4. The forcefield power-up IS the compass power-up
+
+- The `compassSprites/compassPowerUp/` pickup no longer grants a shield:
+  its kind tag is now `"compass"` (was `"shield"`), and `SHIELD_TICKS`,
+  `shieldTicks`, and the gold shield aura/countdown were removed.
+  Colliding with rocks/enemy balls always costs a life (blink
+  invulnerability unchanged).
+
+### 5. Compass reveal lasts 3-5 seconds
+
+- The HUD compass is now hidden by default. Collecting the compass
+  power-up starts `compassTicks = rnd(47, 78)` (≈3–5s at 64 ms/tick);
+  while it runs, `drawCompass()` shows the dial aimed at the hidden
+  chest and the HUD prints "COMPASS Ns". When it expires the dial
+  disappears until the next pickup. Power-up spawn odds rose slightly
+  (0.004 → 0.007) to keep the reveal reachable.
+
+### 6. HOME button on the game screen
+
+- `GamePanel` gained a `GameActions` callback interface (like
+  `EntryPanel.EntryActions`), a painted HOME button
+  (`homeButtonRect()`, bottom-center, 120×34) with hand-cursor hover,
+  and a `MouseHandler`. Clicking HOME resets the voyage and swaps back
+  to the entry card; `Main` now wires both directions
+  (`setActions(...)` + `startNewVoyage()` re-seeds a fresh world each
+  time START is pressed). ENTER still restarts in place from either
+  end card.
+
+### 7. File inventory now
+
+| File | Status |
+| --- | --- |
+| `GamePanel.java` | **Updated** — spawn rates, level-2 enemy speed + banner, VICTORY state / `drawEndCard`, timed compass reveal, compass (not shield) power-up, HOME button + mouse handling, `startNewVoyage()` |
+| `Main.java` | **Updated** — HOME callback wiring + fresh world on START |
+| `FloatingSprite.java` | Comment only (kind tags "heart"/"compass") |
+
+### 8. Verification this session
+
+- Clean compile; 8-second GUI launch, zero exceptions.
+- Headless test (`/tmp/NewFeatureTest.java`): 13/13 checks — level-2
+  speed increase/revert, faster spawn constant, compass pickup reveal
+  length 3–5s, treasure sets VICTORY + freezes updates + ENTER reset,
+  HOME button geometry, `goHome()` callback.
+- Regression suites still green: `FeatureTest` 19/19, `LogicTest` all
+  passing.

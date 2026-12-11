@@ -1,6 +1,8 @@
 import java.awt.*;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -24,19 +26,30 @@ import javax.swing.*;
  * shooting it) plays its lid-opening animation for +100. Hostile enemy
  * ships (enemyShipSprite/) prowl in at intervals, continually chase the
  * player across the map, and fire red cannonballs that cost a life when
- * they strike the hull. A HUD compass in the bottom-left corner shows the
- * dial whose needle aims at the hidden chest (compassSprites/), updating
- * live from the sprites' relative positions as the ship sails. Seaweed
+ * they strike the hull. They sail faster once the voyage reaches level 2.
+ * The bottom-left HUD compass (compassSprites/) stays hidden until a
+ * compass power-up is collected: for the next 3-5 seconds its needle aims
+ * at the hidden chest, updating live from the sprites' relative positions
+ * as the ship sails. Seaweed
  * sprouts at random intervals across the sea; grazing it tangles the
  * rigging and slows the ship for 4 seconds. Hearts grant an extra life,
- * compasses grant a temporary shield, and the screen ends on a game-over
- * card you can restart from with ENTER.
+ * claiming the treasure ends the voyage on a victory card, losing every
+ * life ends it on a game-over card, and ENTER restarts from either. A
+ * HOME button at the bottom of the screen sails back to the title page.
  *
  * @author Purdue CS
  * @version December 11, 2026
  */
 
 class GamePanel extends JPanel {
+
+    /*
+     * Simple callback contract so Main can decide what happens when the
+     * HOME button on the game screen is clicked
+     */
+    public interface GameActions {
+        void onHome();
+    }
 
     // ---- Tuning constants -------------------------------------------------
     private static final int TICK_MS = 64;        // game loop period (~15.6 fps)
@@ -51,7 +64,9 @@ class GamePanel extends JPanel {
     private static final int FIRE_COOLDOWN_TICKS = 10;  // gap between cannon shots
     private static final int MAX_LIVES = 5;
     private static final int INVULN_TICKS = 60;   // ~4s blink after taking a hit
-    private static final int SHIELD_TICKS = 240;  // ~15s compass shield
+    private static final int COMPASS_MIN_TICKS = 47;   // ~3s compass reveal
+    private static final int COMPASS_MAX_TICKS = 78;   // ~5s compass reveal
+    private static final int BANNER_TICKS = 90;        // level-up banner time
 
     // Entity population caps so the big world stays lively but cheap
     private static final int MAX_HAZARDS = 40;
@@ -62,14 +77,15 @@ class GamePanel extends JPanel {
     // Enemy warships: chase the player and fire life-taking cannonballs
     private static final int ENEMY_SCALE = 3;           // 32px art * 3 = 96px hull
     private static final double ENEMY_SPEED = 3.2;      // px per tick, slower than the ship
-    private static final int MAX_ENEMIES = 5;
-    private static final int ENEMY_SPAWN_TICKS = 260;   // a new raider every ~17s
+    private static final double ENEMY_SPEED_L2 = 5.0;   // px per tick from level 2 on
+    private static final int MAX_ENEMIES = 6;
+    private static final int ENEMY_SPAWN_TICKS = 120;   // a new raider every ~8s
     private static final int ENEMY_FIRE_TICKS = 70;     // ~4.5s between enemy volleys
     private static final int ENEMY_RANGE = 420;         // enemy guns reach (px)
     private static final double ENEMY_BALL_SPEED = 5.2; // px per tick, dodgeable
     private static final int ENEMY_MIN_DIST = 150;      // raiders heave to off the hull
     private static final int ENEMY_KILL_SCORE = 25;     // one cannonball = one wreck
-    private static final int FIRST_ENEMY_DELAY = 200;   // grace period before raiders
+    private static final int FIRST_ENEMY_DELAY = 90;    // grace period before raiders
 
     // HUD compass: dial size and placement (bottom-left corner)
     private static final int COMPASS_SCALE = 2;         // 32px dial * 2 = 64px
@@ -78,6 +94,11 @@ class GamePanel extends JPanel {
     // Game flow states
     private static final int PLAYING = 0;
     private static final int GAME_OVER = 1;
+    private static final int VICTORY = 2;
+
+    // HOME button hit area (bottom-center of the screen)
+    private static final int HOME_BTN_W = 120;
+    private static final int HOME_BTN_H = 34;
 
     // ---- Ship sprites -----------------------------------------------------
     private final PixelSprite ship;               // normal sailing frames
@@ -99,8 +120,12 @@ class GamePanel extends JPanel {
 
     // HUD heart icon (drawn repeatedly for each remaining life)
     private final PixelSprite heartIcon;
-    // HUD compass showing the bearing to the hidden chest
+    // HUD compass showing the bearing to the hidden chest. It stays hidden
+    // until a compass power-up is collected, which reveals the dial for
+    // 3-5 seconds (the compassTicks countdown below).
     private final CompassSprite compass;
+    // Lets Main swap back to the entry screen when HOME is clicked
+    private GameActions actions = () -> { };
 
     // ---- Game state -------------------------------------------------------
     private final Timer timer;
@@ -113,7 +138,8 @@ class GamePanel extends JPanel {
     private int shootTicks = 0;     // countdown for the cannon-fire animation
     private int fireCooldown = 0;   // countdown limiting SPACE re-fires
     private int invulnTicks = 0;    // countdown for post-hit blinking
-    private int shieldTicks = 0;    // countdown for compass shield
+    private int compassTicks = 0;   // countdown for the revealed HUD compass
+    private int bannerTicks = 0;    // countdown for the level-up banner
     private int slowTicks = 0;      // countdown for the seaweed slowdown
     private int spawnTimer = SEAWEED_SPAWN_TICKS;  // interval tracker for new weeds
     private int enemyTimer = FIRST_ENEMY_DELAY;    // interval tracker for raiders
@@ -149,6 +175,9 @@ class GamePanel extends JPanel {
         compass = new CompassSprite(COMPASS_SCALE);
 
         addKeyListener(new KeyHandler());
+        MouseHandler mouse = new MouseHandler();
+        addMouseListener(mouse);
+        addMouseMotionListener(mouse);
 
         // The heartbeat of the game: one tick = update + repaint
         timer = new Timer(TICK_MS, e -> {
@@ -156,6 +185,14 @@ class GamePanel extends JPanel {
             repaint();
         });
         timer.start();
+    }
+
+    /*
+     * setActions()
+     * Installs the HOME callback (see GameActions).
+     */
+    public void setActions(GameActions actions) {
+        this.actions = actions;
     }
 
     // ---- World geometry ---------------------------------------------------
@@ -230,7 +267,7 @@ class GamePanel extends JPanel {
      * (entry screen showing) or after game over until the player restarts.
      */
     private void update() {
-        if (!isShowing() || state == GAME_OVER) {
+        if (!isShowing() || state != PLAYING) {
             return;
         }
 
@@ -260,16 +297,24 @@ class GamePanel extends JPanel {
         if (invulnTicks > 0) {
             invulnTicks--;
         }
-        if (shieldTicks > 0) {
-            shieldTicks--;
+        if (compassTicks > 0) {
+            compassTicks--;
+        }
+        if (bannerTicks > 0) {
+            bannerTicks--;
         }
         if (slowTicks > 0) {
             slowTicks--;
         }
         wavePhase = (wavePhase + 1) % 100000;
 
-        // Difficulty ramps every 100 points
-        level = 1 + score / 100;
+        // Difficulty ramps every 100 points: from level 2 on the raiders
+        // sail faster (see enemySpeed()); a banner announces the change.
+        int newLevel = 1 + score / 100;
+        if (newLevel > level) {
+            bannerTicks = BANNER_TICKS;
+        }
+        level = newLevel;
     }
 
     /*
@@ -365,8 +410,8 @@ class GamePanel extends JPanel {
             addRandomHazard(ww, wh);
         }
 
-        // Power-ups: heart (extra life) or compass (shield), rare
-        if (powerups.size() < MAX_POWERUPS && Math.random() < 0.004) {
+        // Power-ups: heart (extra life) or compass (treasure bearing)
+        if (powerups.size() < MAX_POWERUPS && Math.random() < 0.007) {
             addRandomPowerup(ww, wh);
         }
 
@@ -377,8 +422,8 @@ class GamePanel extends JPanel {
             if (!chests.isEmpty() && enemies.size() < MAX_ENEMIES) {
                 addEnemyShip(ww, wh);
             }
-            enemyTimer = Math.max(90, ENEMY_SPAWN_TICKS - level * 18)
-                    + (int) rnd(0, 60);
+            enemyTimer = Math.max(45, ENEMY_SPAWN_TICKS - level * 18)
+                    + (int) rnd(0, 40);
         }
     }
 
@@ -437,7 +482,12 @@ class GamePanel extends JPanel {
         String folder = isHeart ? "heartSprite" : "compassSprites/compassPowerUp";
         int scale = isHeart ? 2 : 3;
         powerups.add(new FloatingSprite(folder, x, y, scale, true, 0, 0,
-                isHeart ? "heart" : "shield"));
+                isHeart ? "heart" : "compass"));
+    }
+
+    // Raiders pick up speed once the voyage reaches level 2
+    private double enemySpeed() {
+        return level >= 2 ? ENEMY_SPEED_L2 : ENEMY_SPEED;
     }
 
     // Advance drifting seaweed, flying cannonballs, enemy ships, their
@@ -463,7 +513,7 @@ class GamePanel extends JPanel {
 
         // Enemy ships sail at the player and loose a volley when in range
         for (EnemyShipSprite e : enemies) {
-            e.update(ship.getX(), ship.getY(), ENEMY_SPEED, ENEMY_MIN_DIST);
+            e.update(ship.getX(), ship.getY(), enemySpeed(), ENEMY_MIN_DIST);
             if (e.canFire()) {
                 double dist = Math.hypot(ship.getX() - e.getX(),
                         ship.getY() - e.getY());
@@ -523,8 +573,7 @@ class GamePanel extends JPanel {
                 if (!c.isOpening()
                         && ballBox.intersects(rectAround(c.getX(), c.getY(),
                         c.getScaledWidth() * 0.8, c.getScaledHeight() * 0.8))) {
-                    c.startOpening();
-                    score += 100;
+                    collectChest(c);
                     hit = true;
                 }
             }
@@ -561,13 +610,13 @@ class GamePanel extends JPanel {
 
         Rectangle shipBox = shipHitbox();
 
-        // Sailing over the hidden chest: opens the lid, then it leaves
+        // Sailing over the hidden chest: the lid opens and the voyage ends
         for (ChestSprite c : chests) {
             if (!c.isOpening()
                     && shipBox.intersects(rectAround(c.getX(), c.getY(),
                     c.getScaledWidth() * 0.8, c.getScaledHeight() * 0.8))) {
-                c.startOpening();
-                score += 100;
+                collectChest(c);
+                return; // the claim is final; skip the rest of this tick
             }
         }
 
@@ -579,7 +628,7 @@ class GamePanel extends JPanel {
             }
         }
 
-        // Power-ups -> heart life or compass shield
+        // Power-ups -> heart life or compass reveal
         for (Iterator<FloatingSprite> it = powerups.iterator(); it.hasNext(); ) {
             FloatingSprite p = it.next();
             if (shipBox.intersects(rectAround(p.getX(), p.getY(),
@@ -588,15 +637,13 @@ class GamePanel extends JPanel {
                 if ("heart".equals(p.getKind())) {
                     lives = Math.min(MAX_LIVES, lives + 1);
                 } else {
-                    shieldTicks = SHIELD_TICKS;
+                    // Compass power-up: reveal the treasure bearing 3-5 seconds
+                    compassTicks = (int) rnd(COMPASS_MIN_TICKS, COMPASS_MAX_TICKS);
                 }
             }
         }
 
-        // Hazards -> lose a life unless shielded or still blinking
-        if (shieldTicks > 0) {
-            return;
-        }
+        // Hazards -> lose a life unless still blinking
         for (Iterator<FloatingSprite> it = hazards.iterator(); it.hasNext(); ) {
             FloatingSprite hz = it.next();
             if (shipBox.intersects(rectAround(hz.getX(), hz.getY(),
@@ -622,11 +669,25 @@ class GamePanel extends JPanel {
     }
 
     /*
+     * collectChest()
+     * Claiming the treasure: +100, the lid animation starts, and the voyage
+     * ends on the victory card.
+     */
+    private void collectChest(ChestSprite c) {
+        c.startOpening();
+        score += 100;
+        state = VICTORY;
+    }
+
+    /*
      * takeHit()
      * Shared damage routine: one life, a fresh blinking grace window, and
      * game over when the last heart is spent.
      */
     private void takeHit() {
+        if (state != PLAYING) {
+            return; // the voyage already ended
+        }
         lives--;
         invulnTicks = INVULN_TICKS;
         if (lives <= 0) {
@@ -722,8 +783,12 @@ class GamePanel extends JPanel {
         drawCompass(g2, w, h);
         drawMinimap(g2, w, h);
 
-        if (state == GAME_OVER) {
-            drawGameOver(g2, w, h);
+        if (bannerTicks > 0 && state == PLAYING) {
+            drawLevelBanner(g2, w, h);
+        }
+
+        if (state != PLAYING) {
+            drawEndCard(g2, w, h);
         }
     }
 
@@ -765,8 +830,7 @@ class GamePanel extends JPanel {
 
     /*
      * drawShip()
-     * Picks firing vs normal frames, blinks during invulnerability, and
-     * paints a gold aura while the compass shield is active.
+     * Picks firing vs normal frames and blinks during invulnerability.
      */
     private void drawShip(Graphics2D g2) {
         PixelSprite active = shootTicks > 0 ? shootShip : ship;
@@ -778,14 +842,6 @@ class GamePanel extends JPanel {
 
         double sx = toScreenX(active.getX());
         double sy = toScreenY(active.getY());
-
-        if (shieldTicks > 0) {
-            g2.setColor(new Color(255, 216, 120, 90));
-            int sw = active.getScaledWidth();
-            int sh = active.getScaledHeight();
-            g2.fillOval((int) (sx - sw * 0.6), (int) (sy - sh * 0.6),
-                    (int) (sw * 1.2), (int) (sh * 1.2));
-        }
 
         active.draw(g2, sx, sy, getWidth(), getHeight());
 
@@ -802,8 +858,8 @@ class GamePanel extends JPanel {
 
     /*
      * drawHud()
-     * Score and level at the top-left, hearts at the top-right, plus a
-     * shield countdown marker when active.
+     * Score and level at the top-left, hearts at the top-right, a compass
+     * countdown marker while the reveal is active, and the HOME button.
      */
     private void drawHud(Graphics2D g2, int w) {
         g2.setColor(Color.WHITE);
@@ -817,21 +873,40 @@ class GamePanel extends JPanel {
             heartIcon.draw(g2, hx, 30, w, getHeight());
         }
 
-        if (shieldTicks > 0) {
-            g2.setColor(new Color(255, 216, 120));
+        if (compassTicks > 0) {
+            g2.setColor(new Color(242, 224, 170));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
-            g2.drawString("SHIELD " + ((shieldTicks * TICK_MS) / 1000 + 1) + "s", 14, 78);
+            g2.drawString("COMPASS " + ((compassTicks * TICK_MS) / 1000 + 1) + "s", 14, 78);
         }
         if (slowTicks > 0) {
             g2.setColor(new Color(120, 220, 130));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
             g2.drawString("SEAWEED SLOWED " + ((slowTicks * TICK_MS) / 1000 + 1) + "s", 14, 102);
         }
-        if (chests.isEmpty() && score > 0) {
+        if (state == VICTORY) {
             g2.setColor(new Color(242, 193, 78));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
             g2.drawString("TREASURE CLAIMED!", 14, 126);
         }
+
+        // HOME button: sails back to the title screen
+        Rectangle hb = homeButtonRect();
+        g2.setColor(new Color(4, 20, 38, 200));
+        g2.fill(hb);
+        g2.setColor(new Color(70, 140, 190));
+        g2.draw(hb);
+        g2.setColor(Color.WHITE);
+        g2.setFont(new Font("SansSerif", Font.BOLD, 16));
+        String homeMsg = "HOME";
+        g2.drawString(homeMsg,
+                hb.x + (hb.width - g2.getFontMetrics().stringWidth(homeMsg)) / 2,
+                hb.y + (hb.height + g2.getFontMetrics().getAscent()) / 2 - 2);
+    }
+
+    // The HOME button's hit area, centered at the bottom of the screen
+    private Rectangle homeButtonRect() {
+        return rectAround(getWidth() / 2.0,
+                getHeight() - HOME_BTN_H / 2.0 - 8, HOME_BTN_W, HOME_BTN_H);
     }
 
     /*
@@ -839,40 +914,30 @@ class GamePanel extends JPanel {
      * Bottom-left HUD treasure compass: picks the dial from compassSprites/
      * whose needle points along the vector from the ship to the hidden chest.
      * Both live in world coordinates, so the bearing updates every tick as
-     * the ship sails and the chest holds its ground. Once the treasure is
-     * claimed, the compass re-aims at the nearest remaining power-up so the
-     * dial keeps working for the rest of the voyage.
+     * the ship sails and the chest holds its ground. The dial is only
+     * painted while a compass power-up reveal is active (compassTicks).
      */
     private void drawCompass(Graphics2D g2, int w, int h) {
+        // The dial only appears while a compass power-up reveal is running
+        if (compassTicks <= 0) {
+            return;
+        }
         double cx = COMPASS_PAD;
         double cy = h - COMPASS_PAD - 10;
         double dx = 0;
         double dy = 0;
-        boolean chest = false;
 
+        // The reveal aims at the hidden treasure the whole time it is shown
         if (!chests.isEmpty()) {
             ChestSprite c = chests.get(0);
             dx = c.getX() - ship.getX();
             dy = c.getY() - ship.getY();
-            chest = Math.hypot(dx, dy) > 8;  // dead-center = keep last heading
-        }
-        if (!chest) {
-            // Aim at the closest power-up instead (or hold a neutral east dial)
-            double best = Double.MAX_VALUE;
-            for (FloatingSprite p : powerups) {
-                double d = Math.hypot(p.getX() - ship.getX(), p.getY() - ship.getY());
-                if (d < best) {
-                    best = d;
-                    dx = p.getX() - ship.getX();
-                    dy = p.getY() - ship.getY();
-                }
-            }
         }
 
         compass.draw(g2, cx, cy, dx, dy, w, h);
         g2.setColor(new Color(242, 224, 170));
         g2.setFont(new Font("SansSerif", Font.BOLD, 12));
-        String label = chest ? "TREASURE" : "COMPASS";
+        String label = "TREASURE";
         g2.drawString(label, (int) (cx - g2.getFontMetrics().stringWidth(label) / 2.0),
                 (int) (cy + COMPASS_SCALE * 16 + 14));
     }
@@ -921,23 +986,39 @@ class GamePanel extends JPanel {
         g2.fillOval(mx + (int) (ship.getX() * kx) - 2, my + (int) (ship.getY() * ky) - 2, 5, 5);
     }
 
-    // Dim overlay + final score card once the kraken wins
-    private void drawGameOver(Graphics2D g2, int w, int h) {
+    // Dim overlay + final score card: victory when the treasure is claimed,
+    // defeat when the last heart is spent
+    private void drawEndCard(Graphics2D g2, int w, int h) {
         g2.setColor(new Color(0, 0, 0, 160));
         g2.fillRect(0, 0, w, h);
 
-        g2.setColor(Color.WHITE);
+        g2.setColor(state == VICTORY ? new Color(242, 193, 78) : Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 42));
-        String msg = "Game Over!";
+        String msg = state == VICTORY ? "Treasure Claimed!" : "Game Over!";
         g2.drawString(msg, (w - g2.getFontMetrics().stringWidth(msg)) / 2, h / 2 - 30);
 
+        g2.setColor(Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 24));
         String scoreMsg = "Final score: " + score + "  (Level " + level + ")";
         g2.drawString(scoreMsg, (w - g2.getFontMetrics().stringWidth(scoreMsg)) / 2, h / 2 + 14);
 
-        String againMsg = "Press ENTER to sail again";
+        String againMsg = "Press ENTER to sail again, or click HOME for the title screen";
         g2.setFont(new Font("SansSerif", Font.PLAIN, 18));
         g2.drawString(againMsg, (w - g2.getFontMetrics().stringWidth(againMsg)) / 2, h / 2 + 54);
+    }
+
+    // Brief gold banner shown when the voyage advances to a new level
+    private void drawLevelBanner(Graphics2D g2, int w, int h) {
+        String msg = "LEVEL " + level + " - ENEMIES SAIL FASTER!";
+        g2.setFont(new Font("SansSerif", Font.BOLD, 30));
+        int tw = g2.getFontMetrics().stringWidth(msg);
+        int bx = (w - tw) / 2 - 18;
+        int by = h / 3 - 30;
+        g2.setColor(new Color(4, 20, 38, 190));
+        g2.fillRoundRect(bx, by, tw + 36, 52, 14, 14);
+        g2.setColor(new Color(242, 193, 78));
+        g2.drawRoundRect(bx, by, tw + 36, 52, 14, 14);
+        g2.drawString(msg, bx + 18, by + 34);
     }
 
     // ---- Restart ----------------------------------------------------------
@@ -961,7 +1042,8 @@ class GamePanel extends JPanel {
         shootTicks = 0;
         fireCooldown = 0;
         invulnTicks = 0;
-        shieldTicks = 0;
+        compassTicks = 0;
+        bannerTicks = 0;
         slowTicks = 0;
         spawnTimer = SEAWEED_SPAWN_TICKS;
         enemyTimer = FIRST_ENEMY_DELAY;
@@ -977,6 +1059,28 @@ class GamePanel extends JPanel {
         state = PLAYING;
     }
 
+    /*
+     * goHome()
+     * Clears the board for the next voyage and asks Main to show the title
+     * screen again.
+     */
+    private void goHome() {
+        resetGame();
+        actions.onHome();
+    }
+
+    /*
+     * startNewVoyage()
+     * Called by Main when START is pressed: re-seeds a fresh world if one
+     * already exists (returning home mid-session), otherwise the first
+     * update tick seeds it once the panel has a real size.
+     */
+    public void startNewVoyage() {
+        if (worldSeeded) {
+            resetGame();
+        }
+    }
+
     // ---- Keyboard ---------------------------------------------------------
 
     /*
@@ -988,7 +1092,7 @@ class GamePanel extends JPanel {
         @Override
         public void keyPressed(KeyEvent e) {
             keysDown.add(e.getKeyCode());
-            if (state == GAME_OVER && e.getKeyCode() == KeyEvent.VK_ENTER) {
+            if (state != PLAYING && e.getKeyCode() == KeyEvent.VK_ENTER) {
                 resetGame();
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {
@@ -999,6 +1103,27 @@ class GamePanel extends JPanel {
         @Override
         public void keyReleased(KeyEvent e) {
             keysDown.remove(e.getKeyCode());
+        }
+    }
+
+    /*
+     * MouseHandler
+     * Clicks on the HOME button sail back to the entry screen; hovering it
+     * shows the hand cursor.
+     */
+    private class MouseHandler extends MouseAdapter {
+        @Override
+        public void mouseClicked(MouseEvent e) {
+            if (homeButtonRect().contains(e.getPoint())) {
+                goHome();
+            }
+        }
+
+        @Override
+        public void mouseMoved(MouseEvent e) {
+            setCursor(homeButtonRect().contains(e.getPoint())
+                    ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                    : Cursor.getDefaultCursor());
         }
     }
 }

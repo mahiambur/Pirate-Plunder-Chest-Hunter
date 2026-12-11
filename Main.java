@@ -31,10 +31,14 @@ public class Main {
             // Card layout lets us flip between the entry and game screens
             JPanel root = new JPanel(new CardLayout());
             GamePanel gamePanel = new GamePanel();
+            // The HOME button on the game screen sails back to this entry card
+            gamePanel.setActions(() ->
+                    ((CardLayout) root.getLayout()).show(root, "entry"));
             EntryPanel entryPanel = new EntryPanel(new EntryPanel.EntryActions() {
                 @Override
                 public void onStart() {
-                    // Swap to the main game screen
+                    // Fresh world each time START is pressed, then swap screens
+                    gamePanel.startNewVoyage();
                     ((CardLayout) root.getLayout()).show(root, "game");
                     gamePanel.requestFocusInWindow();
                 }

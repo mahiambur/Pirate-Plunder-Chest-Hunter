@@ -28,7 +28,7 @@ class FloatingSprite extends PixelSprite {
 
     /*
      * FloatingSprite constructor with a kind tag
-     * "heart" / "shield" let GamePanel tell power-ups apart on collision.
+     * "heart" / "compass" let GamePanel tell power-ups apart on collision.
      */
     public FloatingSprite(String directory, double x, double y, int scale, boolean bobbing,
                           double vx, double vy, String kind) {
