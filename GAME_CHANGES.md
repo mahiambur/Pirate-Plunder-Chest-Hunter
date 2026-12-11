@@ -1,5 +1,93 @@
 # Pirate Plunder Chest Hunter — Change Log (Entry Screen + Skeleton Rewrite)
 
+## ⚠️ SUPERSEDED (December 11, 2026) — Top-down ocean rewrite
+
+Sections 1–7 below describe the original "catch falling treasure" design and
+are now **out of date** except where noted. The latest session changed:
+
+### 1. Controls: WASD + arrow flip + SPACE cannon
+
+- **W/A/S/D** sail the ship in any direction (diagonals included) at
+  `SHIP_SPEED = 6` px/tick, clamped to the **map** edges (not the screen).
+- **LEFT/RIGHT arrows do NOT move the ship** — they mirror the hull art along
+  its vertical axis (`PixelSprite.setFlipped(boolean)`). The sprite draw now
+  applies an `AffineTransform` scale(−1, 1) about the sprite center, keeping
+  nearest-neighbor pixel scaling. Facing persists until the other arrow is
+  pressed (default = facing right, unflipped).
+- **SPACE** (on `keyPressed`, with a `FIRE_COOLDOWN_TICKS = 10` gate):
+  - plays the `pirateSpriteShoot` animation **once** as a one-shot:
+    `resetFrame()` rewinds to frame 0, and the firing frames stay on screen
+    for `SHOOT_ANIM_TICKS = 12` ticks (3 frames × 4 ticks/frame) before the
+    normal `pirateSprite` animation returns. The catch-a-chest flash is gone.
+  - spawns a `CannonballSprite` at the cannon's muzzle
+    (`ship.x ± width*0.32`, side chosen by the flip state) that flies
+    horizontally at `CANNONBALL_SPEED = 14` px/tick in the facing direction.
+
+### 2. Top-down ocean — nothing falls from the sky anymore
+
+- The side-view water line, seabed strip, and all downward motion are gone.
+- `FallingSprite.java` was **deleted** and replaced by `FloatingSprite.java`:
+  a `PixelSprite` anchored in **world coordinates** that bobs in place and
+  drifts slowly (seaweed) with an added `bounce(worldW, worldH, margin)`
+  helper so hazards ricochet off the map edge instead of leaving.
+- `ChestSprite` no longer falls: constructor is now `(x, y, size)` — no `vy`,
+  no `update()`/`isOffScreen()`; it just bobs where it floats.
+- `GamePanel.drawOcean()` paints a top-down sea: deep blue base
+  (`#0e4a7c`), translucent swell bands, and a lattice of rippling surface
+  glints, all anchored in world space so they scroll with the camera.
+- Rocks/seaweed are static or slow-drifting obstacles you sail into; hearts
+  and compasses bob on the surface. Hazards still cost a life (shield and
+  invulnerability blinking unchanged); chests are +10 whether collected by
+  sailing over them **or shot with a cannonball** (bullets also destroy
+  hazards).
+
+### 3. The map is 4× the viewable area (camera scrolling)
+
+- `WORLD_MULT = 4` → world is `4*panelW × 4*panelH` px (3200×2400 at default
+  800×600). The panel size is read live, so resizing grows the map too.
+- The `GamePanel` keeps a camera `(camX, camY)`: the ship stays centered and
+  the camera is clamped to `[0, worldW − viewW] × [0, worldH − viewH]`, so
+  you see map edges at the borders. All entities store **world** coords;
+  drawing converts with `toScreenX/Y` (a simple minus-camera translation —
+  `Graphics2D` itself is never transformed).
+- Because of this, `PixelSprite.draw()` **no longer writes back** the passed
+  xx/yy into `this.x/this.y` — the sprite's fields hold world position and
+  the arguments are the screen position. (Section 5's bullet about write-back
+  is obsolete.)
+- `seedWorld()` waits until the panel has a real size (`worldSeeded` flag
+  checked in `update()`): 40 scenery sprites (rocks/seaweed, static, scale
+  3–4), 14 chests, 22 hazards, 6 power-ups scattered over the whole map,
+  ship starts at world center. Ongoing spawns are capped
+  (`MAX_CHESTS 16`, `MAX_HAZARDS 40`, `MAX_POWERUPS 8`); chests spawn within
+  ~1.5 screens of the ship so the huge map stays findable.
+- Scenery patches are frozen on their first frame via the new
+  `PixelSprite.setAnimate(false)` flag (no frame cycling for static decor).
+- **Minimap** (`drawMinimap`, bottom-right, 160 px wide): whole world
+  scaled down with chest dots (gold), hazard dots (red), the view rectangle
+  (white outline) and the ship dot — navigation aid for the 4× map.
+- `resetGame()` re-seeds the world, recenters the ship, clears cannonballs.
+
+### File inventory now
+
+| File | Status |
+| --- | --- |
+| `GamePanel.java` | **Rewritten** (top-down, camera, WASD/flip/SPACE) |
+| `PixelSprite.java` | **Extended**: `setFlipped/isFlipped`, `resetFrame`, flip transform in `draw`, no position write-back |
+| `CannonballSprite.java` | **New** — straight-line projectile w/ smoke streak |
+| `FloatingSprite.java` | **New** — replaces `FallingSprite.java` (deleted) |
+| `ChestSprite.java` | **Rewritten** — stationary bobbing chest, screen-space draw |
+| `Main.java`, `EntryPanel.java`, `Sprite.java` | Unchanged |
+
+### Build & run (updated command)
+
+```
+javac -d out Main.java GamePanel.java EntryPanel.java PixelSprite.java FloatingSprite.java ChestSprite.java CannonballSprite.java Sprite.java
+java -cp out Main
+```
+
+Verified this session: compiles clean (only the pre-existing `serial`
+lint warnings); an 8-second GUI launch produced no exceptions.
+
 ## the task asked of AI 
 scrap the code that is the main game right now, create a new game similar structure to that example, and use the sprites in the folders in the code. use the entry screen BG as the first screen that a user sees. place buttons on the two buttons in the image, start and instructions. Clicking that button takes the user to the main game screen which is yet to be made
 
@@ -24,10 +112,12 @@ were removed and their files replaced:
 
 | File | Role | Status |
 | --- | --- | --- |
-| `Main.java` | App entry point, owns the `JFrame` and the screen switching | Rewritten |
-| `EntryPanel.java` | First screen the user sees: background art + click zones | **New file** |
-| `GamePanel.java` | Main game screen (placeholder) with animated sprites | Rewritten |
-| `PixelSprite.java` | Animated multi-frame PNG sprite | Rewritten |
+| `Main.java` | App entry point, owns the `JFrame` and the screen switching | Untouched |
+| `EntryPanel.java` | First screen the user sees: background art + click zones | Unchanged |
+| `GamePanel.java` | Main game screen: full gameplay loop | **Rewritten (was placeholder)** |
+| `FallingSprite.java` | PixelSprite + downward velocity + kind tag | **New file** |
+| `ChestSprite.java` | Procedurally drawn treasure chest (no PNG art yet) | **New file** |
+| `PixelSprite.java` | Animated multi-frame PNG sprite | Unchanged |
 | `Sprite.java` | Interface | Untouched |
 
 ## 3. Screen flow / architecture
@@ -116,28 +206,86 @@ of a single PNG.
 - `Sprite.java` interface was **not** changed, so `PixelSprite` still only
   implements the original three methods; the extra setters are `PixelSprite`-only.
 
-## 6. Main game screen (`GamePanel.java`)
+## 6. Main game screen (`GamePanel.java`) — now a real game
 
-Still a **placeholder** — the real gameplay is not implemented yet.
+The placeholder is gone. The game loop is a fixed-step `javax.swing.Timer` at
+`TICK_MS = 64` ms; each tick runs `update()` then `repaint()`.
 
-- No-arg constructor now (previously took a `Color`).
-- Background color `#0a3b66` (deep ocean). Timer interval unchanged at **64 ms**.
-- `paintComponent` order: `super.paintComponent` → darker water band
-  `#155a8a` filling from `y = 72%` of height down → sprite loop → white
-  centered banner text `"Main Game - coming soon!"` in `SansSerif BOLD 28` at y=60.
-- Sprite placements (absolute pixels against the 800x600 default size, scale 4):
+### Core loop (`update`)
 
-| Sprite folder | x | y | bobbing | Read as |
-| --- | --- | --- | --- | --- |
-| `pirateSprite` | 240 | 430 | yes | player ship, left of center on the water line |
-| `pirateSpriteShoot` | 420 | 430 | yes | same ship, firing frames, center |
-| `seaweedSprite` | 120 | 520 | no | seabed plant |
-| `seaweedSprite` | 620 | 530 | no | seabed plant |
-| `seaweedSprite` | 720 | 515 | no | seabed plant |
+- **Gated**: skips ticks while `!isShowing()` (entry screen visible) or after
+  game over, so the world doesn't advance behind the entry card.
+- `moveShip()` → `spawnEntities()` → `moveEntities()` → `handleCollisions()`,
+  then decay counters (`shootTicks`, `invulnTicks`, `shieldTicks`).
 
-- Positions are currently hardcoded; they do **not** rescale with the window.
-  The comment in the constructor flags fractional positioning as the intended
-  future approach if resizing matters.
+### Controls
+
+- `KeyHandler` (nested `KeyAdapter`) keeps a `Set<Integer> keysDown` for smooth
+  held-key movement: **Left/Right arrows or A/D**, `SHIP_SPEED = 8` px/tick,
+  clamped to the panel edges.
+- **ENTER** restarts after game over (`resetGame()` clears everything, back to
+  3 lives).
+
+### Entities
+
+| Thing | Class | Folder / art | Effect |
+| --- | --- | --- | --- |
+| Player ship | `PixelSprite` | `pirateSprite` + `pirateSpriteShoot` (both at same x, y = 80% of height) | firing frames swap in for ~8 ticks per chest caught |
+| Chest | `ChestSprite` | **procedural drawing** (no PNG folder exists) | +10 score |
+| Rock | `FallingSprite` | `RocksObjectSprite`, scale 3 | −1 life |
+| Seaweed hazard | `FallingSprite` | `seaweedSprite`, scale 3, bobbing | −1 life |
+| Heart | `FallingSprite` kind=`"heart"` | `heartSprite`, scale 2 | +1 life (max 5) |
+| Compass | `FallingSprite` kind=`"shield"` | `compassSprites/compassPowerUp`, scale 3 | ~15 s shield: hazards pass through |
+| Decor seaweed | `PixelSprite[]` | 4 static plants along the seabed | scenery only |
+
+- `FallingSprite` = `PixelSprite` + `vy` + `update()` + `isOffScreen(h)` + a
+  `kind` string tag (the 6-arg `PixelSprite`-style ctor defaults `kind` to `""`;
+  a 7-arg ctor sets it).
+- `ChestSprite` implements `Sprite` directly and paints itself on a 16-unit
+  design grid (lid, body, gold trim band, lock plate, dark outline) so it
+  scales to any `size`; bobs while falling from a random start phase.
+
+### Spawning (per-tick probabilities; level = 1 + score/100)
+
+- chest 4.5%, rock 2% + 0.2%/level, seaweed 1.8% + 0.2%/level,
+  power-up 0.6% (40% heart / 60% compass). Fall speeds scale with level.
+- Spawns appear above the top edge (`y = -60` or `-CHEST_SIZE`), x random
+  across the width with margins.
+
+### Collision
+
+- AABB via `rectAround(cx, cy, w, h)`. The ship hit-box is only ~55% × 45% of
+  the sprite art, so near-misses feel fair; chest/power-up/hazard boxes are
+  also shrunken.
+- Hazard hit → −1 life + `INVULN_TICKS = 60` (~4 s) of blinking (ship is
+  hidden every other 4-tick window in `drawShip`). One hit per tick max.
+  `lives <= 0` switches to `GAME_OVER` → dim overlay, final score, ENTER
+  prompt.
+
+### HUD (`drawHud`)
+
+- Top-left: `Score:` and `Level n` (white SansSerif BOLD 20); `SHIELD nn s`
+  in gold while the compass effect runs.
+- Top-right: one `heartSprite` icon (scale 2) per life, right-aligned, 70 px
+  apart.
+- A shielded ship also gets a translucent gold oval aura.
+
+### Draw order
+
+water band (`#155a8a` from 72% height) → decor → chests → hazards → power-ups
+→ ship → HUD → optional game-over overlay. Background stays `#0a3b66`.
+Positions/speeds are computed from `getWidth()`/`getHeight()` per tick, so the
+game rescales with the window.
+
+### Build & run
+
+```
+javac -d out Main.java GamePanel.java EntryPanel.java PixelSprite.java FallingSprite.java ChestSprite.java Sprite.java
+java -cp out Main
+```
+
+Verified: compiles clean on Temurin JDK 25; an 8-second launch produced no
+exceptions in the run log.
 
 ## 7. Gotchas for next time
 
@@ -148,8 +296,10 @@ Still a **placeholder** — the real gameplay is not implemented yet.
    `Entry Screen BG/...`) are **relative to the project root**, so the app must
    be launched from `/Users/mahimaiyer/Pirate-Plunder-Chest-Hunter` or images
    load as blank.
-3. To build & run:
-   `javac -d out Main.java GamePanel.java EntryPanel.java PixelSprite.java Sprite.java && java -cp out Main`
+3. To build & run (all six sources):
+   `javac -d out Main.java GamePanel.java EntryPanel.java PixelSprite.java FallingSprite.java ChestSprite.java Sprite.java && java -cp out Main`
+   Compiling just `Main.java` also works — `javac` pulls in the other sources on
+   the sourcepath — but listing them all is clearer.
 4. Verified this session: compiles with no errors, and a 6-second headless-ish
    launch produced no stack traces (exit 143 = killed by the test harness).
 5. Adding a new animated sprite = one line in the `GamePanel` constructor plus

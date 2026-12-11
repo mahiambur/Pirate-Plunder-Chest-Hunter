@@ -1,4 +1,5 @@
 import java.awt.*;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
@@ -37,6 +38,10 @@ class PixelSprite implements Sprite {
     private double bobStep = 0;
     // Whether this sprite sways up and down while drawing
     private final boolean bobbing;
+    // When true the frame is mirrored along the vertical axis (faces left)
+    private boolean flipped = false;
+    // When false the first frame is held static (no animation cycling)
+    private boolean animate = true;
 
     /*
      * PixelSprite constructor
@@ -95,23 +100,23 @@ class PixelSprite implements Sprite {
     /*
      * Overrides interface draw method
      * Advances the animation frame every few ticks and draws the current
-     * frame centered on (x, y), scaled for pixel-art sharpness.
+     * frame centered on the supplied (xx, yy) screen position, scaled for
+     * pixel-art sharpness. The sprite's internal x/y stay untouched so they
+     * can keep tracking world coordinates while the camera scrolls.
      */
     @Override
     public void draw(Graphics2D g, double xx, double yy, int frameW, int frameH) {
-        // update position
-        this.x = xx;
-        this.y = yy;
-
         if (frames.isEmpty()) {
             return;
         }
 
         // Advance animation loop
-        this.tick++;
-        if (this.tick >= this.ticksPerFrame) {
-            this.tick = 0;
-            this.frameIndex = (this.frameIndex + 1) % frames.size();
+        if (this.animate) {
+            this.tick++;
+            if (this.tick >= this.ticksPerFrame) {
+                this.tick = 0;
+                this.frameIndex = (this.frameIndex + 1) % frames.size();
+            }
         }
 
         // Optional gentle bobbing on the y axis
@@ -124,12 +129,24 @@ class PixelSprite implements Sprite {
         BufferedImage img = frames.get(this.frameIndex);
         int w = img.getWidth() * this.scale;
         int h = img.getHeight() * this.scale;
+        double centerX = xx;
+        double centerY = yy + bobOffset;
 
-        // Draw centered on (x, y)
+        // Draw centered on (xx, yy); mirror horizontally when flipped so the
+        // pixel art keeps its crisp nearest-neighbor scaling
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
                 RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-        g.drawImage(img, (int) (this.x - w / 2.0), (int) (this.y - h / 2.0) + bobOffset,
-                w, h, null);
+        AffineTransform base = null;
+        if (this.flipped) {
+            base = g.getTransform();
+            g.translate(centerX, centerY);
+            g.scale(-1, 1);
+            g.translate(-centerX, -centerY);
+        }
+        g.drawImage(img, (int) (centerX - w / 2.0), (int) (centerY - h / 2.0), w, h, null);
+        if (base != null) {
+            g.setTransform(base);
+        }
     }
 
     // Method to get x value for draw
@@ -151,6 +168,26 @@ class PixelSprite implements Sprite {
 
     public void setY(double y) {
         this.y = y;
+    }
+
+    // Mirror the sprite along its vertical axis (used for ship facing)
+    public void setFlipped(boolean flipped) {
+        this.flipped = flipped;
+    }
+
+    public boolean isFlipped() {
+        return this.flipped;
+    }
+
+    // Rewind the animation to the first frame (used for one-shot firing anim)
+    public void resetFrame() {
+        this.frameIndex = 0;
+        this.tick = 0;
+    }
+
+    // Turn frame cycling on/off (off = sprite holds its first frame still)
+    public void setAnimate(boolean animate) {
+        this.animate = animate;
     }
 
     // Number of visible pixels across at the current scale
