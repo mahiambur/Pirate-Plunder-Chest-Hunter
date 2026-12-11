@@ -201,6 +201,21 @@ class PixelSprite implements Sprite {
         this.animate = animate;
     }
 
+    // Number of frames currently loaded for this sprite
+    public int getFrameCount() {
+        return frames.size();
+    }
+
+    /*
+     * Appends every PNG from another folder to the end of this sprite's
+     * frame list, so one sprite can hold several animation sets: the closed
+     * chest plus its lid-opening frames, or an enemy ship's cruise frame
+     * plus its muzzle-flash firing sequence.
+     */
+    public void loadExtraFrames(String directory) {
+        loadFrames(new File(directory));
+    }
+
     // Number of visible pixels across at the current scale
     public int getScaledWidth() {
         return frames.isEmpty() ? 0 : frames.get(0).getWidth() * this.scale;

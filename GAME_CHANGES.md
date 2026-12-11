@@ -383,3 +383,85 @@ exceptions in the run log.
    launch produced no stack traces (exit 143 = killed by the test harness).
 5. Adding a new animated sprite = one line in the `GamePanel` constructor plus
    a folder of numbered PNGs. Nothing else needs touching.
+
+## ⚔️ Session 3 (December 11, 2026) — real chest art, enemy warships, treasure compass
+
+### 1. The chest is now the `treasureChestSprite/` artwork
+
+- `ChestSprite` loads its closed frame from `treasureChestSprite/`
+  (`sprite_chest0.png`) and appends the five lid-raising frames from
+  `treasureChestSprite/openChest/` (`sprite_chest1..5.png`) via the new
+  `PixelSprite.loadExtraFrames(folder)` helper, so the one-shot opening
+  animation (4 ticks/frame, 40-tick hold) drives a single sprite list.
+  The old `chestSprite/` folder is no longer referenced.
+- `PixelSprite` also gained `getFrameCount()` for the frame math.
+
+### 2. Enemy warships (`enemyShipSprite/`)
+
+- **New `EnemyShipSprite`** extends `PixelSprite`: frame 0 = the cruise hull
+  from `enemyShipSprite/`, frames 1–5 = the muzzle-flash set appended from
+  `enemyShipSprite/enemyShipShooting/`. It holds the cruise frame while
+  chasing and plays the flash sequence once (~3 ticks/frame) when it fires.
+  `update(shipX, shipY, speed, minDist)` steers straight at the player at
+  `ENEMY_SPEED = 3.2` px/tick (the ship's 6 still outruns them) and heaves
+  to within `ENEMY_MIN_DIST = 150` px so raiders never body-block the hull.
+  The hull mirrors (`setFlipped(vx > 0)`) to sail bow-first like the player.
+- **New `EnemyBallSprite`**: a hot red cannonball that travels along a
+  normalized velocity vector aimed at the player's position at launch,
+  `ENEMY_BALL_SPEED = 5.2` px/tick, dodgeable, retired off-screen.
+- **GamePanel wiring**:
+  - `enemies` + `enemyBalls` lists; `addEnemyShip()` drops a raider at a
+    random world edge every `ENEMY_SPAWN_TICKS = 260` (~17s, faster with
+    level, capped at `MAX_ENEMIES = 5`, grace period `FIRST_ENEMY_DELAY =
+    200` ticks, and only while the treasure is still unclaimed).
+  - Each ship fires a volley at the player when its cooldown
+    (`ENEMY_FIRE_TICKS = 70` + jitter) is up and the player is within
+    `ENEMY_RANGE = 420` px.
+  - An enemy ball striking the ship costs **one life** through the shared
+    `takeHit()` helper (same routine the rocks now use: life, blink
+    invulnerability, game over at zero; shield still blocks).
+  - **One player cannonball sinks an enemy ship instantly** (+25
+    `ENEMY_KILL_SCORE`), checked in the cannonball collision loop after the
+    chest/rock/weed tests.
+  - Enemies are drawn between power-ups and projectiles and appear as
+    bright-red 4px blips on the minimap.
+
+### 3. HUD treasure compass (`compassSprites/`)
+
+- **New `CompassSprite`** preloads the eight 32px dial folders
+  (`compassDueNorth`, `compassNorthEast`, … `compassNorthWest`) as small
+  animated `PixelSprite`s (no bobbing). `pickDial(dx, dy)` snaps the bearing
+  to the nearest 45° octant using screen axes (y grows down) and returns the
+  matching dial, whose frames wobble gently so the needle always looks alive.
+- `GamePanel.drawCompass()` pins the dial (scale 2 = 64px, brass bezel ring
+  + "TREASURE" label) to the **bottom-left** corner, away from the minimap.
+  Every tick it feeds the vector `chest − ship` in **world coordinates**, so
+  the needle continuously re-aims as the ship sails; when the treasure is
+  claimed the compass re-points at the nearest remaining power-up.
+
+### 4. File inventory now
+
+| File | Status |
+| --- | --- |
+| `ChestSprite.java` | **Updated** — treasureChestSprite/ + openChest/ art |
+| `PixelSprite.java` | **Extended** — `loadExtraFrames()`, `getFrameCount()` |
+| `EnemyShipSprite.java` | **New** — chasing warship w/ one-shot flash anim |
+| `EnemyBallSprite.java` | **New** — omni-directional enemy projectile |
+| `CompassSprite.java` | **New** — 8-way HUD dial selector |
+| `GamePanel.java` | **Updated** — enemy spawns/AI/collisions, compass HUD, `takeHit()` |
+| `Main.java`, `EntryPanel.java`, `Sprite.java`, `FloatingSprite.java`, `CannonballSprite.java` | Unchanged |
+
+### 5. Build & run
+
+```
+javac -d out Main.java GamePanel.java EntryPanel.java PixelSprite.java FloatingSprite.java ChestSprite.java CannonballSprite.java EnemyShipSprite.java EnemyBallSprite.java CompassSprite.java Sprite.java
+java -cp out Main
+```
+
+### 6. Verification this session
+
+- Clean compile of all 11 sources; 10-second GUI launch, zero exceptions.
+- Headless test (`/tmp/FeatureTest.java`): chest frame count + opening
+  animation, enemy chase/heave-to/flash-cycle, enemy ball aiming, all 8
+  compass octants, one-hit enemy kill (+25), enemy ball life cost and
+  invulnerability — 19/19 checks passing.
