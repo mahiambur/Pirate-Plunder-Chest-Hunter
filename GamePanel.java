@@ -3,9 +3,7 @@ import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Random;
@@ -51,8 +49,15 @@ import javax.swing.*;
  * SKIP button at the top right jumps the voyage straight to the next
  * level (or to the victory card on the final level) for quick demos.
  *
+ * This panel owns sprites, world seeding, rendering and input plumbing
+ * only. Every movement and rules decision (sailing, firing, damage, the
+ * level state machine, spawn pacing, enemy scaling, the camera and the
+ * collision math) lives in {@link GameLogic}, and the reef-wall collision
+ * grid with its flood-filled layouts and shortest-route steering lives in
+ * {@link ReefGrid}; both are pure and unit-tested in their own right.
+ *
  * @author Purdue CS
- * @version December 11, 2026
+ * @version December 12, 2026
  */
 
 class GamePanel extends JPanel {
@@ -66,68 +71,15 @@ class GamePanel extends JPanel {
     }
 
     // ---- Tuning constants -------------------------------------------------
-    private static final int TICK_MS = 64;        // game loop period (~15.6 fps)
-    private static final int SHIP_SCALE = 4;      // 32px art * 4 = 128px on screen
-    private static final double SHIP_SPEED = 6;   // px per tick in any direction
-    private static final double SLOW_FACTOR = 0.35;  // ship speed multiplier when tangled
-    private static final int SLOW_TICKS = 63;     // ~4s seaweed slowdown
-    private static final int WORLD_MULT = 4;      // map is 4x the viewable area
-    private static final int CHEST_SCALE = 3;     // 32px chest art * 3 = 96px on screen
-    private static final double CANNONBALL_SPEED = 9;  // px per tick off the gunwale
-    private static final int SHOOT_ANIM_TICKS = 12;     // 3 firing frames * 4 ticks
-    private static final int FIRE_COOLDOWN_TICKS = 10;  // gap between cannon shots
-    private static final int MAX_LIVES = 5;
-    private static final int INVULN_TICKS = 60;   // ~4s blink after taking a hit
-    private static final int COMPASS_MIN_TICKS = 47;   // ~3s compass reveal
-    private static final int COMPASS_MAX_TICKS = 78;   // ~5s compass reveal
-    private static final int BANNER_TICKS = 90;        // level-up banner time
-    private static final int CHEER_TICKS = 55;         // lid animation before the new map
-    private static final int FINAL_LEVEL = 3;          // claiming the chest here wins
-    private static final int L3_SHOTS = 10;            // cannonballs allowed from level 3
-    private static final int UNLIMITED_SHOTS = -1;     // levels 1-2: no ammo cap
-
-    // Entity population caps so the big world stays lively but cheap
-    private static final int MAX_HAZARDS = 40;
-    private static final int MAX_POWERUPS = 8;
-    private static final int MAX_SEAWEED = 12;
-    private static final int SEAWEED_SPAWN_TICKS = 60;  // a new weed every ~4s
-
-    // Enemy warships: chase the player and fire life-taking cannonballs
-    private static final int ENEMY_SCALE = 3;           // 32px art * 3 = 96px hull
-    private static final double ENEMY_SPEED = 3.2;      // px per tick, slower than the ship
-    private static final double ENEMY_SPEED_L2 = 8.6;   // px per tick from level 2/3 on: they outrun you
-    private static final int MAX_ENEMIES = 6;
-    private static final int ENEMY_SPAWN_TICKS = 120;   // a new raider every ~8s
-    private static final int ENEMY_FIRE_TICKS = 70;     // ~4.5s between enemy volleys
-    private static final int ENEMY_FIRE_TICKS_L2 = 38;  // ~2.4s between volleys, level 2 on
-    private static final int ENEMY_RANGE = 420;         // enemy guns reach (px)
-    private static final double ENEMY_BALL_SPEED = 5.2; // px per tick, dodgeable
-    private static final double ENEMY_BALL_SPEED_L2 = 11.5; // levels 2-3: screaming shot
-    private static final int ENEMY_MIN_DIST = 150;      // raiders heave to off the hull
-    private static final int ENEMY_KILL_SCORE = 25;     // one cannonball = one wreck
-    private static final int FIRST_ENEMY_DELAY = 90;    // grace period before raiders
-
-    // Reef walls: solid stone tiles no hull and no cannonball can cross
-    private static final int WALL_SCALE = 3;            // 32px art * 3 = 96px block
-    private static final int WALL_CELL = 32 * WALL_SCALE;  // collision grid cell (px)
-    private static final int START_CLEAR_CELLS = 2;     // open-water pocket radius around the start
-
-    // The eight cells a ship can step to; diagonals are refused when they
-    // would pinch between two corners of stone
-    private static final int[][] WALL_NEIGHBORS = {
-            {1, 0}, {-1, 0}, {0, 1}, {0, -1},
-            {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
-    };
+    // The game rules and their constants live in GameLogic (movement,
+    // firing, damage, levels, enemies, camera); the reef grid and its
+    // constants live in ReefGrid. This panel keeps only the numbers that
+    // describe how the HUD buttons and the compass dial are laid out.
+    private static final int WORLD_MULT = GameLogic.WORLD_MULT;
 
     // HUD compass: dial size and placement (bottom-left corner)
     private static final int COMPASS_SCALE = 2;         // 32px dial * 2 = 64px
     private static final int COMPASS_PAD = 46;          // center inset from the corner
-
-    // Game flow states
-    private static final int PLAYING = 0;
-    private static final int GAME_OVER = 1;
-    private static final int VICTORY = 2;
-    private static final int LEVEL_CLEAR = 3; // lid anim before the next map
 
     // HOME button hit area (bottom-center of the screen)
     private static final int HOME_BTN_W = 120;
@@ -138,6 +90,12 @@ class GamePanel extends JPanel {
     private static final int DEMO_BTN_W = 128;
     private static final int DEMO_BTN_H = 28;
     private static final int DEMO_BTN_PAD = 10;
+
+    // ---- Rules engine -------------------------------------------------------
+    // The single source of truth for the voyage: ship position and facing,
+    // score/lives/level, every countdown, ammo, spawn pacing, the camera and
+    // the level state machine. Kept free of Swing so it can be unit-tested.
+    private final GameLogic logic = new GameLogic();
 
     // ---- Ship sprites -----------------------------------------------------
     private final PixelSprite ship;               // normal sailing frames
@@ -156,42 +114,24 @@ class GamePanel extends JPanel {
     private final ArrayList<CannonballSprite> cannonballs;
     private final ArrayList<EnemyShipSprite> enemies;   // chasing warships
     private final ArrayList<EnemyBallSprite> enemyBalls; // their red cannonballs
-    // Reef walls: static stone sprites plus a coarse solid-cell grid that
-    // blocks hulls and cannonballs alike (true = impassable cell)
+    // Reef walls: static stone sprites plus the coarse solid-cell grid that
+    // blocks hulls and cannonballs alike. All grid rules live in ReefGrid.
     private final ArrayList<PixelSprite> walls = new ArrayList<>();
-    private boolean[][] wallGrid = new boolean[0][0];
-    private int wallCols = 0;
-    private int wallRows = 0;
+    private ReefGrid reef = new ReefGrid(new boolean[0][0]);
 
     // HUD heart icon (drawn repeatedly for each remaining life)
     private final PixelSprite heartIcon;
     // HUD compass showing the bearing to the hidden chest. It stays hidden
     // until a compass power-up is collected, which reveals the dial for
-    // 3-5 seconds (the compassTicks countdown below).
+    // 3-5 seconds (the compassTicks countdown in GameLogic).
     private final CompassSprite compass;
     // Lets Main swap back to the entry screen when HOME is clicked
     private GameActions actions = () -> { };
 
-    // ---- Game state -------------------------------------------------------
+    // ---- Panel state --------------------------------------------------------
     private final Timer timer;
     private final Set<Integer> keysDown = new HashSet<>();
     private final Random rng = new Random();
-    private int state = PLAYING;
-    private int score = 0;
-    private int lives = 3;
-    private int level = 1;
-    private int shootTicks = 0;     // countdown for the cannon-fire animation
-    private int fireCooldown = 0;   // countdown limiting SPACE re-fires
-    private int invulnTicks = 0;    // countdown for post-hit blinking
-    private int compassTicks = 0;   // countdown for the revealed HUD compass
-    private int bannerTicks = 0;    // countdown for the level-up banner
-    private int slowTicks = 0;      // countdown for the seaweed slowdown
-    private int cheerTicks = 0;     // lid-open celebration before the next level
-    private int shotsLeft = UNLIMITED_SHOTS; // cannon ammo (level 3 caps it at 10)
-    private long elapsedTicks = 0;  // running voyage timer, in ticks
-    private long finalTicks = 0;    // timer frozen on the end card
-    private int spawnTimer = SEAWEED_SPAWN_TICKS;  // interval tracker for new weeds
-    private int enemyTimer = FIRST_ENEMY_DELAY;    // interval tracker for raiders
     private double camX = 0;        // camera: world coord of the view's top-left
     private double camY = 0;
     private int wavePhase = 0;      // slow animation tracker for surface shimmer
@@ -208,8 +148,8 @@ class GamePanel extends JPanel {
 
         // Player ship (both sprite sets live at the same world position and
         // bob up and down on the swell as they sail)
-        ship = new PixelSprite("pirateSprite", 0, 0, SHIP_SCALE, true);
-        shootShip = new PixelSprite("pirateSpriteShoot", 0, 0, SHIP_SCALE, true);
+        ship = new PixelSprite("pirateSprite", 0, 0, GameLogic.SHIP_SCALE, true);
+        shootShip = new PixelSprite("pirateSpriteShoot", 0, 0, GameLogic.SHIP_SCALE, true);
 
         scenery = new ArrayList<>();
         hazards = new ArrayList<>();
@@ -229,7 +169,7 @@ class GamePanel extends JPanel {
         addMouseMotionListener(mouse);
 
         // The heartbeat of the game: one tick = update + repaint
-        timer = new Timer(TICK_MS, e -> {
+        timer = new Timer(GameLogic.TICK_MS, e -> {
             update();
             repaint();
         });
@@ -242,6 +182,11 @@ class GamePanel extends JPanel {
      */
     public void setActions(GameActions actions) {
         this.actions = actions;
+    }
+
+    // Accessor for the rules engine (used by the JUnit logic tests)
+    public GameLogic getLogic() {
+        return logic;
     }
 
     // ---- World geometry ---------------------------------------------------
@@ -270,7 +215,7 @@ class GamePanel extends JPanel {
         // Static scenery: rocks and seaweed patches on the seabed (frame frozen)
         for (int i = 0; i < 40; i++) {
             String folder = (i % 2 == 0) ? "RocksObjectSprite" : "seaweedSprite";
-            double[] spot = openSpot(60, ww - 60, 60, wh - 60);
+            double[] spot = reef.openSpot(60, ww - 60, 60, wh - 60, rng);
             PixelSprite patch = new PixelSprite(folder, spot[0], spot[1],
                     (i % 2 == 0) ? 3 : 4, false);
             patch.setAnimate(false);
@@ -294,11 +239,12 @@ class GamePanel extends JPanel {
         for (int tries = 0; tries < 40; tries++) {
             chestX = (rng.nextBoolean() ? rnd(0.06, 0.18) : rnd(0.82, 0.94)) * ww;
             chestY = (rng.nextBoolean() ? rnd(0.06, 0.18) : rnd(0.82, 0.94)) * wh;
-            if (!rectBlocked(chestX, chestY, CHEST_SCALE * 32 * 0.9, CHEST_SCALE * 32 * 0.9)) {
+            if (!reef.rectBlocked(chestX, chestY,
+                    GameLogic.CHEST_SCALE * 32 * 0.9, GameLogic.CHEST_SCALE * 32 * 0.9)) {
                 break;
             }
         }
-        chests.add(new ChestSprite(chestX, chestY, CHEST_SCALE));
+        chests.add(new ChestSprite(chestX, chestY, GameLogic.CHEST_SCALE));
         // A cluster of rock patches around it breaks up the outline
         for (int i = 0; i < 3; i++) {
             PixelSprite cover = new PixelSprite("RocksObjectSprite",
@@ -326,6 +272,7 @@ class GamePanel extends JPanel {
      * Advances everything by one tick: input, sailing, firing, spawning,
      * motion, collisions, camera. Pauses while the panel is not visible
      * (entry screen showing) or after game over until the player restarts.
+     * All decisions route through the GameLogic rules engine.
      */
     private void update() {
         if (!isShowing()) {
@@ -333,29 +280,22 @@ class GamePanel extends JPanel {
         }
 
         // Between levels: the lid plays out, then the next map is seeded
-        if (state == LEVEL_CLEAR) {
-            elapsedTicks++; // the voyage clock keeps running between maps
+        if (logic.getState() == GameLogic.LEVEL_CLEAR) {
             wavePhase = (wavePhase + 1) % 100000;
-            if (bannerTicks > 0) {
-                bannerTicks--;
-            }
-            cheerTicks--;
-            if (cheerTicks <= 0) {
+            if (logic.tickLevelClear()) {
                 advanceLevel();
             }
             return;
         }
-        if (state != PLAYING) {
+        if (logic.getState() != GameLogic.PLAYING) {
             return;
         }
-        elapsedTicks++;
+        logic.tickClock();
 
         // The world can only be laid out once the panel knows its size
         if (!worldSeeded && getWidth() > 0 && getHeight() > 0) {
-            ship.setX(worldW() / 2.0);
-            ship.setY(worldH() / 2.0);
-            shootShip.setX(ship.getX());
-            shootShip.setY(ship.getY());
+            logic.centerShip(worldW(), worldH());
+            syncShipSprites();
             seedWorld();
             worldSeeded = true;
         }
@@ -367,25 +307,20 @@ class GamePanel extends JPanel {
         updateCamera();
 
         // Tick down the temporary effect counters
-        if (shootTicks > 0) {
-            shootTicks--;
-        }
-        if (fireCooldown > 0) {
-            fireCooldown--;
-        }
-        if (invulnTicks > 0) {
-            invulnTicks--;
-        }
-        if (compassTicks > 0) {
-            compassTicks--;
-        }
-        if (bannerTicks > 0) {
-            bannerTicks--;
-        }
-        if (slowTicks > 0) {
-            slowTicks--;
-        }
+        logic.tickCountdowns();
         wavePhase = (wavePhase + 1) % 100000;
+    }
+
+    // Copy the logic's ship position and facing onto both player sprites
+    private void syncShipSprites() {
+        double x = logic.getShipX();
+        double y = logic.getShipY();
+        ship.setX(x);
+        ship.setY(y);
+        shootShip.setX(x);
+        shootShip.setY(y);
+        ship.setFlipped(logic.isFacingRight());
+        shootShip.setFlipped(logic.isFacingRight());
     }
 
     /*
@@ -395,123 +330,84 @@ class GamePanel extends JPanel {
      * LEFT arrow) mirrors the hull to face left; pressing D (or the RIGHT
      * arrow) flips it back along its vertical axis to face right, so the
      * ship always looks where it is sailing and aims its cannon that way.
+     * The sailing math itself lives in GameLogic.moveShip().
      */
     private void moveShip() {
-        double x = ship.getX();
-        double y = ship.getY();
-        // Tangled in seaweed: the ship crawls until the rigging frees up
-        double speed = slowTicks > 0 ? SHIP_SPEED * SLOW_FACTOR : SHIP_SPEED;
-        if (keysDown.contains(KeyEvent.VK_A)) {
-            x -= speed;
-        }
-        if (keysDown.contains(KeyEvent.VK_D)) {
-            x += speed;
-        }
-        if (keysDown.contains(KeyEvent.VK_W)) {
-            y -= speed;
-        }
-        if (keysDown.contains(KeyEvent.VK_S)) {
-            y += speed;
-        }
+        GameLogic.ShipInput in = new GameLogic.ShipInput(
+                keysDown.contains(KeyEvent.VK_A),
+                keysDown.contains(KeyEvent.VK_D),
+                keysDown.contains(KeyEvent.VK_W),
+                keysDown.contains(KeyEvent.VK_S),
+                keysDown.contains(KeyEvent.VK_A) || keysDown.contains(KeyEvent.VK_LEFT),
+                keysDown.contains(KeyEvent.VK_D) || keysDown.contains(KeyEvent.VK_RIGHT));
 
-        // The unflipped hull faces LEFT (the cannon art is on its left), so
-        // sailing left un-flips it and sailing right mirrors it along the
-        // vertical axis. Arrow keys pick the facing the same way.
-        if (keysDown.contains(KeyEvent.VK_A) || keysDown.contains(KeyEvent.VK_LEFT)) {
-            ship.setFlipped(false);
-            shootShip.setFlipped(false);
-        }
-        if (keysDown.contains(KeyEvent.VK_D) || keysDown.contains(KeyEvent.VK_RIGHT)) {
-            ship.setFlipped(true);
-            shootShip.setFlipped(true);
-        }
-
-        int halfW = ship.getScaledWidth() / 2;
-        int halfH = ship.getScaledHeight() / 2;
-        x = Math.max(halfW, Math.min(worldW() - halfW, x));
-        y = Math.max(halfH, Math.min(worldH() - halfH, y));
-        // Reef walls stop the hull on the axis it tried to cross, so sailing
-        // at an angle still slides it along the stone instead of phasing in
-        double hullW = ship.getScaledWidth() * 0.6;
-        double hullH = ship.getScaledHeight() * 0.45;
-        if (rectBlocked(x, ship.getY(), hullW, hullH)) {
-            x = ship.getX();
-        }
-        if (rectBlocked(x, y, hullW, hullH)) {
-            y = ship.getY();
-        }
-        ship.setX(x);
-        ship.setY(y);
-        shootShip.setX(x);
-        shootShip.setY(y);
+        logic.moveShip(in,
+                ship.getScaledWidth() / 2.0,
+                ship.getScaledHeight() / 2.0,
+                ship.getScaledWidth() * GameLogic.WALL_HULL_W_RATIO,
+                ship.getScaledHeight() * GameLogic.WALL_HULL_H_RATIO,
+                worldW(), worldH(), reef);
+        syncShipSprites();
     }
 
     /*
      * fireCannon()
-     * Triggered by the SPACE key: restarts the one-shot firing animation
-     * and releases a cannonball from the bow in the facing direction.
+     * Triggered by the SPACE key: GameLogic decides whether the shot is
+     * allowed (playing, off cooldown, powder left), then the panel starts
+     * the one-shot firing animation and releases the cannonball from the
+     * bow in the facing direction.
      */
     private void fireCannon() {
-        if (state != PLAYING || fireCooldown > 0 || !isShowing()) {
+        if (!isShowing()) {
+            return;
+        }
+        if (!logic.tryFire()) {
             return;
         }
 
         // Unflipped art aims its cannon to the LEFT; flipped aims RIGHT
-        double dir = ship.isFlipped() ? 1 : -1;
-        double muzzleX = ship.getX() + dir * (ship.getScaledWidth() * 0.32);
-        double muzzleY = ship.getY() + ship.getScaledHeight() * 0.08;
+        double dir = GameLogic.cannonDir(logic.isFacingRight());
+        double[] muzzle = GameLogic.muzzlePosition(logic.getShipX(), logic.getShipY(),
+                logic.isFacingRight(), ship.getScaledWidth(), ship.getScaledHeight());
 
-        // Level 3 and beyond: the hold only has so many cannonballs
-        if (shotsLeft == 0) {
-            return; // dry: no shot left to fire
-        }
-        cannonballs.add(new CannonballSprite(muzzleX, muzzleY, dir * CANNONBALL_SPEED));
-        if (shotsLeft != UNLIMITED_SHOTS) {
-            shotsLeft--;
-        }
+        cannonballs.add(new CannonballSprite(muzzle[0], muzzle[1],
+                dir * GameLogic.CANNONBALL_SPEED));
         shootShip.resetFrame();
-        shootTicks = SHOOT_ANIM_TICKS;
-        fireCooldown = FIRE_COOLDOWN_TICKS;
     }
 
     /*
      * spawnEntities()
      * There is only ever the single hidden chest, so this only handles the
      * interval-based seaweed growth, the rocks parked on the shoals, and the
-     * rare heart/compass power-ups. Rates scale gently with the current level.
+     * rare heart/compass power-ups. The pacing lives in GameLogic; rates
+     * scale gently with the current level.
      */
     private void spawnEntities() {
         int ww = worldW();
         int wh = worldH();
 
         // Seaweed: a new frond sprouts at a random spot at intervals (~4s)
-        spawnTimer--;
-        if (spawnTimer <= 0) {
-            if (seaweeds.size() < MAX_SEAWEED) {
-                addRandomSeaweed(ww, wh);
-            }
-            spawnTimer = SEAWEED_SPAWN_TICKS + (int) rnd(0, 30);
+        if (logic.seaweedDue() && seaweeds.size() < GameLogic.MAX_SEAWEED) {
+            addRandomSeaweed(ww, wh);
         }
 
         // Rocks: heavy hazard parked on the shoals anywhere in the world
-        if (hazards.size() < MAX_HAZARDS && Math.random() < 0.012 + level * 0.001) {
+        if (hazards.size() < GameLogic.MAX_HAZARDS
+                && Math.random() < logic.hazardChance()) {
             addRandomHazard(ww, wh);
         }
 
         // Power-ups: heart (extra life) or compass (treasure bearing)
-        if (powerups.size() < MAX_POWERUPS && Math.random() < 0.007) {
+        if (powerups.size() < GameLogic.MAX_POWERUPS
+                && Math.random() < GameLogic.POWERUP_CHANCE) {
             addRandomPowerup(ww, wh);
         }
 
         // Enemy warships: a new raider prowls in at intervals, more often as
         // the level climbs, but only while the treasure is still unclaimed
-        enemyTimer--;
-        if (enemyTimer <= 0) {
-            if (!chests.isEmpty() && enemies.size() < MAX_ENEMIES) {
-                addEnemyShip(ww, wh);
-            }
-            enemyTimer = Math.max(45, ENEMY_SPAWN_TICKS - level * 18)
-                    + (int) rnd(0, 40);
+        if (logic.enemyDue() && !chests.isEmpty()
+                && enemies.size() < GameLogic.MAX_ENEMIES) {
+            addEnemyShip(ww, wh);
         }
     }
 
@@ -547,7 +443,7 @@ class GamePanel extends JPanel {
                 topBottom = false;
         }
         // Drop the raider in open water: slide along the edge off any stone
-        for (int i = 0; i < 24 && wallBlocked(x, y); i++) {
+        for (int i = 0; i < 24 && reef.blocked(x, y); i++) {
             if (topBottom) {
                 x = rnd(80, ww - 80);
             } else {
@@ -555,13 +451,13 @@ class GamePanel extends JPanel {
             }
         }
         // Stagger the opening volley so a pack does not fire in unison
-        enemies.add(new EnemyShipSprite(x, y, ENEMY_SCALE,
-                (int) rnd(30, enemyFireTicks())));
+        enemies.add(new EnemyShipSprite(x, y, GameLogic.ENEMY_SCALE,
+                logic.firstEnemyVolleyDelay()));
     }
 
     // Place a rock hazard at a random open world spot
     private void addRandomHazard(int ww, int wh) {
-        double[] spot = openSpot(60, ww - 60, 60, wh - 60);
+        double[] spot = reef.openSpot(60, ww - 60, 60, wh - 60, rng);
         hazards.add(new FloatingSprite("RocksObjectSprite", spot[0], spot[1], 3, false, 0, 0));
     }
 
@@ -569,7 +465,7 @@ class GamePanel extends JPanel {
     // back and forth around the patch it took root in — a fixed little beat
     // of its own, never a reaction to where the player is sailing.
     private void addRandomSeaweed(int ww, int wh) {
-        double[] spot = openSpot(150, ww - 150, 150, wh - 150);
+        double[] spot = reef.openSpot(150, ww - 150, 150, wh - 150, rng);
         FloatingSprite weed = new FloatingSprite("seaweedSprite",
                 spot[0], spot[1], 3, true, 0, 0);
         // amplitude (px) and swing rate (radians/tick) stay well away from stone
@@ -579,27 +475,12 @@ class GamePanel extends JPanel {
 
     // Place a heart or compass power-up at a random open world spot
     private void addRandomPowerup(int ww, int wh) {
-        double[] spot = openSpot(60, ww - 60, 60, wh - 60);
-        boolean isHeart = Math.random() < 0.4;
+        double[] spot = reef.openSpot(60, ww - 60, 60, wh - 60, rng);
+        boolean isHeart = Math.random() < GameLogic.HEART_CHANCE;
         String folder = isHeart ? "heartSprite" : "compassSprites/compassPowerUp";
         int scale = isHeart ? 2 : 3;
         powerups.add(new FloatingSprite(folder, spot[0], spot[1], scale, true, 0, 0,
                 isHeart ? "heart" : "compass"));
-    }
-
-    // Raiders pick up speed once the voyage reaches level 2
-    private double enemySpeed() {
-        return level >= 2 ? ENEMY_SPEED_L2 : ENEMY_SPEED;
-    }
-
-    // Raiders also shoot more often from level 2 on
-    private int enemyFireTicks() {
-        return level >= 2 ? ENEMY_FIRE_TICKS_L2 : ENEMY_FIRE_TICKS;
-    }
-
-    // ...and their red cannonballs fly faster too
-    private double enemyBallSpeed() {
-        return level >= 2 ? ENEMY_BALL_SPEED_L2 : ENEMY_BALL_SPEED;
     }
 
     // ---- Reef walls -------------------------------------------------------
@@ -607,236 +488,27 @@ class GamePanel extends JPanel {
     /*
      * seedWalls()
      * Raises a few reef walls (wallSprite/, 32px art at scale 3 = 96px
-     * blocks) as straight runs of stone across the sea. The layout lives in
-     * a coarse solid-cell grid: no hull and no cannonball can cross a stone
-     * cell. Runs never touch the pocket of open water around the world-
-     * center start, and a flood fill rejects any layout that would leave an
-     * enclosed sea, so every spot on the map stays sailable.
+     * blocks) as straight runs of stone across the sea. All layout rules
+     * (open start pocket, connected sea) live in ReefGrid.generate(); the
+     * panel only turns each solid cell into a frozen wall sprite.
      */
     private void seedWalls(int ww, int wh) {
         walls.clear();
-        wallCols = Math.max(1, (int) Math.ceil(ww / (double) WALL_CELL));
-        wallRows = Math.max(1, (int) Math.ceil(wh / (double) WALL_CELL));
-        int centerC = (int) (ww / 2.0 / WALL_CELL);
-        int centerR = (int) (wh / 2.0 / WALL_CELL);
-
-        boolean[][] grid = null;
-        for (int attempt = 0; attempt < 12 && grid == null; attempt++) {
-            boolean[][] grown = new boolean[wallRows][wallCols];
-            int runs = 4 + rng.nextInt(3);
-            for (int i = 0; i < runs; i++) {
-                boolean horizontal = rng.nextBoolean();
-                int len = 3 + rng.nextInt(4);
-                if (horizontal) {
-                    int r = 1 + rng.nextInt(Math.max(1, wallRows - 2));
-                    int c0 = 1 + rng.nextInt(Math.max(1, wallCols - len - 1));
-                    for (int c = c0; c < c0 + len && c < wallCols - 1; c++) {
-                        if (!inStartPocket(c, r, centerC, centerR)) {
-                            grown[r][c] = true;
-                        }
-                    }
-                } else {
-                    int c = 1 + rng.nextInt(Math.max(1, wallCols - 2));
-                    int r0 = 1 + rng.nextInt(Math.max(1, wallRows - len - 1));
-                    for (int r = r0; r < r0 + len && r < wallRows - 1; r++) {
-                        if (!inStartPocket(c, r, centerC, centerR)) {
-                            grown[r][c] = true;
-                        }
-                    }
-                }
-            }
-            if (openWaterConnected(grown, centerC, centerR)) {
-                grid = grown;
-            }
-        }
-        if (grid == null) {
-            grid = new boolean[wallRows][wallCols]; // cramped map: keep it all sea
-        }
+        reef = ReefGrid.generate(ww, wh, rng);
 
         // One static wall block per solid cell; a random frame varies the stone
-        for (int r = 0; r < wallRows; r++) {
-            for (int c = 0; c < wallCols; c++) {
-                if (grid[r][c]) {
-                    double cx = Math.min((c + 0.5) * WALL_CELL, ww - WALL_CELL / 2.0);
-                    double cy = Math.min((r + 0.5) * WALL_CELL, wh - WALL_CELL / 2.0);
-                    PixelSprite block = new PixelSprite("wallSprite", cx, cy, WALL_SCALE, false);
-                    block.setAnimate(false);
-                    if (block.getFrameCount() > 1) {
-                        block.setFrameIndex(rng.nextInt(block.getFrameCount()));
-                    }
-                    walls.add(block);
-                }
+        for (int[] cell : reef.solidCells()) {
+            int r = cell[0];
+            int c = cell[1];
+            double cx = Math.min(ReefGrid.cellCenterX(c), ww - ReefGrid.WALL_CELL / 2.0);
+            double cy = Math.min(ReefGrid.cellCenterY(r), wh - ReefGrid.WALL_CELL / 2.0);
+            PixelSprite block = new PixelSprite("wallSprite", cx, cy, ReefGrid.WALL_SCALE, false);
+            block.setAnimate(false);
+            if (block.getFrameCount() > 1) {
+                block.setFrameIndex(rng.nextInt(block.getFrameCount()));
             }
+            walls.add(block);
         }
-        wallGrid = grid;
-    }
-
-    // True for cells inside the guaranteed-open pocket around the start
-    private static boolean inStartPocket(int c, int r, int centerC, int centerR) {
-        return Math.abs(c - centerC) <= START_CLEAR_CELLS
-                && Math.abs(r - centerR) <= START_CLEAR_CELLS;
-    }
-
-    /*
-     * Flood-fills the open cells (four-way) from the start: the layout only
-     * survives when every patch of sea can still be sailed to, so the
-     * treasure can never be buried inside an airtight ring of stone.
-     */
-    private boolean openWaterConnected(boolean[][] grid, int startC, int startR) {
-        startC = (int) clampTo(startC, 0, wallCols - 1);
-        startR = (int) clampTo(startR, 0, wallRows - 1);
-        if (grid[startR][startC]) {
-            return false;
-        }
-        boolean[] seen = new boolean[wallRows * wallCols];
-        ArrayDeque<Integer> queue = new ArrayDeque<>();
-        seen[startR * wallCols + startC] = true;
-        queue.add(startR * wallCols + startC);
-        int visited = 1;
-        while (!queue.isEmpty()) {
-            int idx = queue.poll();
-            int c = idx % wallCols;
-            int r = idx / wallCols;
-            for (int[] d : WALL_NEIGHBORS) {
-                if (d[0] != 0 && d[1] != 0) {
-                    continue; // connectivity is conservative: orthogonal only
-                }
-                int nc = c + d[0];
-                int nr = r + d[1];
-                if (nc < 0 || nr < 0 || nc >= wallCols || nr >= wallRows
-                        || grid[nr][nc] || seen[nr * wallCols + nc]) {
-                    continue;
-                }
-                seen[nr * wallCols + nc] = true;
-                visited++;
-                queue.add(nr * wallCols + nc);
-            }
-        }
-        int open = 0;
-        for (int r = 0; r < wallRows; r++) {
-            for (int c = 0; c < wallCols; c++) {
-                if (!grid[r][c]) {
-                    open++;
-                }
-            }
-        }
-        return visited == open;
-    }
-
-    /*
-     * nextStepToward()
-     * One breadth-first hop over the wall grid from (c0, r0) toward
-     * (c1, r1): returns the next open cell on the shortest reef-free route
-     * (diagonals only when they do not squeeze between two corners of
-     * stone), or null when already there or no route exists.
-     */
-    private int[] nextStepToward(int c0, int r0, int c1, int r1) {
-        if (c0 < 0 || r0 < 0 || c0 >= wallCols || r0 >= wallRows
-                || c1 < 0 || r1 < 0 || c1 >= wallCols || r1 >= wallRows
-                || wallGrid[r0][c0] || wallGrid[r1][c1]
-                || (c0 == c1 && r0 == r1)) {
-            return null;
-        }
-        int start = r0 * wallCols + c0;
-        int goal = r1 * wallCols + c1;
-        int[] parent = new int[wallRows * wallCols];
-        Arrays.fill(parent, -2); // -2 unvisited, -1 the start cell
-        parent[start] = -1;
-        ArrayDeque<Integer> queue = new ArrayDeque<>();
-        queue.add(start);
-        while (!queue.isEmpty()) {
-            int idx = queue.poll();
-            if (idx == goal) {
-                break;
-            }
-            int c = idx % wallCols;
-            int r = idx / wallCols;
-            for (int[] d : WALL_NEIGHBORS) {
-                int nc = c + d[0];
-                int nr = r + d[1];
-                if (nc < 0 || nr < 0 || nc >= wallCols || nr >= wallRows
-                        || wallGrid[nr][nc]) {
-                    continue;
-                }
-                // never cut diagonally between two solid corners
-                if (d[0] != 0 && d[1] != 0
-                        && (wallGrid[r][nc] || wallGrid[nr][c])) {
-                    continue;
-                }
-                int next = nr * wallCols + nc;
-                if (parent[next] != -2) {
-                    continue;
-                }
-                parent[next] = idx;
-                queue.add(next);
-            }
-        }
-        if (parent[goal] == -2) {
-            return null;
-        }
-        int cur = goal;
-        while (parent[cur] != start) {
-            cur = parent[cur];
-        }
-        return new int[]{cur % wallCols, cur / wallCols};
-    }
-
-    // Grid cell index of a world coordinate
-    private static int cellCol(double x) {
-        return (int) Math.floor(x / WALL_CELL);
-    }
-
-    private static int cellRow(double y) {
-        return (int) Math.floor(y / WALL_CELL);
-    }
-
-    // True when (x, y) sits inside a solid wall cell
-    private boolean wallBlocked(double x, double y) {
-        int c = cellCol(x);
-        int r = cellRow(y);
-        if (c < 0 || r < 0 || c >= wallCols || r >= wallRows) {
-            return false; // past the map edge: the world clamps handle it
-        }
-        return wallGrid[r][c];
-    }
-
-    // True when any corner of the box centered on (cx, cy) overlaps stone
-    private boolean rectBlocked(double cx, double cy, double w, double h) {
-        double dx = w / 2;
-        double dy = h / 2;
-        return wallBlocked(cx - dx, cy - dy) || wallBlocked(cx + dx, cy - dy)
-                || wallBlocked(cx - dx, cy + dy) || wallBlocked(cx + dx, cy + dy);
-    }
-
-    // True when nothing but open water lies between two world points
-    private boolean lineOpen(double x0, double y0, double x1, double y1) {
-        double dist = Math.hypot(x1 - x0, y1 - y0);
-        if (dist < 1) {
-            return true;
-        }
-        double samples = Math.ceil(dist / (WALL_CELL / 3.0));
-        for (int i = 1; i < samples; i++) {
-            double t = i / samples;
-            if (wallBlocked(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // Random open-water spot inside the given bounds (falls back to the last
-    // try on absurdly cramped maps; the wall runs leave plenty of sea)
-    private double[] openSpot(double x0, double x1, double y0, double y1) {
-        double x = 0;
-        double y = 0;
-        for (int i = 0; i < 40; i++) {
-            x = rnd(x0, x1);
-            y = rnd(y0, y1);
-            if (!wallBlocked(x, y)) {
-                break;
-            }
-        }
-        return new double[]{x, y};
     }
 
     // Advance drifting seaweed, flying cannonballs, enemy ships, their
@@ -857,7 +529,7 @@ class GamePanel extends JPanel {
             // screen, leaves the world, or splinters against a reef wall
             double sx = toScreenX(b.getX());
             if (b.isOutOfWorld(ww) || sx < -40 || sx > getWidth() + 40
-                    || wallBlocked(b.getX(), b.getY())) {
+                    || reef.blocked(b.getX(), b.getY())) {
                 it.remove();
             }
         }
@@ -865,27 +537,25 @@ class GamePanel extends JPanel {
         // Enemy ships steer toward the player, routing around the reef
         // walls, and loose a volley when they hold a clear firing lane
         for (EnemyShipSprite e : enemies) {
-            double tx = ship.getX();
-            double ty = ship.getY();
-            if (!lineOpen(e.getX(), e.getY(), tx, ty)) {
-                int[] step = nextStepToward(cellCol(e.getX()), cellRow(e.getY()),
-                        cellCol(ship.getX()), cellRow(ship.getY()));
-                if (step != null) {
-                    tx = (step[0] + 0.5) * WALL_CELL;
-                    ty = (step[1] + 0.5) * WALL_CELL;
-                }
+            double tx = logic.getShipX();
+            double ty = logic.getShipY();
+            double[] waypoint = reef.waypointToward(e.getX(), e.getY(), tx, ty);
+            if (waypoint != null) {
+                tx = waypoint[0];
+                ty = waypoint[1];
             }
             double oldX = e.getX();
             double oldY = e.getY();
-            e.update(ship.getX(), ship.getY(), enemySpeed(), ENEMY_MIN_DIST, tx, ty);
+            e.update(logic.getShipX(), logic.getShipY(), logic.enemySpeed(),
+                    GameLogic.ENEMY_MIN_DIST, tx, ty);
             // Stone stops the hull on the axis it tried to cross, so a raider
             // slides along the reef instead of grinding into it
             double ew = e.getScaledWidth() * 0.55;
             double eh = e.getScaledHeight() * 0.4;
-            if (rectBlocked(e.getX(), e.getY(), ew, eh)) {
-                if (!rectBlocked(e.getX(), oldY, ew, eh)) {
+            if (reef.rectBlocked(e.getX(), e.getY(), ew, eh)) {
+                if (!reef.rectBlocked(e.getX(), oldY, ew, eh)) {
                     e.setY(oldY);
-                } else if (!rectBlocked(oldX, e.getY(), ew, eh)) {
+                } else if (!reef.rectBlocked(oldX, e.getY(), ew, eh)) {
                     e.setX(oldX);
                 } else {
                     e.setX(oldX);
@@ -893,18 +563,19 @@ class GamePanel extends JPanel {
                 }
             }
             if (e.canFire()) {
-                double dist = Math.hypot(ship.getX() - e.getX(),
-                        ship.getY() - e.getY());
+                double dist = Math.hypot(logic.getShipX() - e.getX(),
+                        logic.getShipY() - e.getY());
                 // Guns only speak when the shot has an open lane to the hull
-                if (dist < ENEMY_RANGE
-                        && lineOpen(e.getX(), e.getY(), ship.getX(), ship.getY())) {
+                if (dist < GameLogic.ENEMY_RANGE
+                        && reef.lineOpen(e.getX(), e.getY(),
+                        logic.getShipX(), logic.getShipY())) {
                     // Shot leaves the gunwale just below the hull's centerline
                     enemyBalls.add(new EnemyBallSprite(
                             e.getX(), e.getY() + e.getScaledHeight() * 0.06,
-                            ship.getX(), ship.getY(), enemyBallSpeed()));
+                            logic.getShipX(), logic.getShipY(), logic.enemyBallSpeed()));
                     e.startFiring();
                 }
-                e.setFireCooldown(enemyFireTicks() + (int) rnd(0, 40));
+                e.setFireCooldown(logic.enemyFireTicks() + (int) rnd(0, 40));
             }
         }
 
@@ -919,7 +590,7 @@ class GamePanel extends JPanel {
             if (sx < -40 || sx > getWidth() + 40 || sy < -40 || sy > getHeight() + 40
                     || b.getX() < -60 || b.getX() > worldWidth + 60
                     || b.getY() < -60 || b.getY() > worldH() + 60
-                    || wallBlocked(b.getX(), b.getY())) {
+                    || reef.blocked(b.getX(), b.getY())) {
                 it.remove();
             }
         }
@@ -931,19 +602,27 @@ class GamePanel extends JPanel {
     /*
      * updateCamera()
      * Keeps the ship centered in the view, clamped so the camera never
-     * pans past the edges of the 4x map.
+     * pans past the edges of the 4x map. The math lives in
+     * GameLogic.cameraFor().
      */
     private void updateCamera() {
-        camX = clampTo(ship.getX() - getWidth() / 2.0, 0, Math.max(0, worldW() - getWidth()));
-        camY = clampTo(ship.getY() - getHeight() / 2.0, 0, Math.max(0, worldH() - getHeight()));
+        double[] cam = GameLogic.cameraFor(logic.getShipX(), logic.getShipY(),
+                getWidth(), getHeight(), worldW(), worldH());
+        camX = cam[0];
+        camY = cam[1];
+        logic.setCamera(camX, camY);
     }
 
     /*
      * handleCollisions()
      * Cannonballs vs the chest/hazards first, then the ship's hit-box
      * against the chest, the seaweed (slowdown), power-ups, and rock hazards.
+     * Every score/lives/countdown decision routes through GameLogic.
      */
     private void handleCollisions() {
+        double shipX = logic.getShipX();
+        double shipY = logic.getShipY();
+
         // Cannonballs blast hazards and spring the hidden chest's lid
         for (Iterator<CannonballSprite> bi = cannonballs.iterator(); bi.hasNext(); ) {
             CannonballSprite b = bi.next();
@@ -981,7 +660,7 @@ class GamePanel extends JPanel {
                if (ballBox.intersects(rectAround(e.getX(), e.getY(),
                        e.getScaledWidth() * 0.8, e.getScaledHeight() * 0.8))) {
                    ei.remove();
-                   score += ENEMY_KILL_SCORE;
+                   logic.addEnemyKill();
                    hit = true;
                }
            }
@@ -1006,7 +685,7 @@ class GamePanel extends JPanel {
         for (FloatingSprite sw : seaweeds) {
             if (shipBox.intersects(rectAround(sw.getX(), sw.getY(),
                     sw.getScaledWidth() * 0.7, sw.getScaledHeight() * 0.7))) {
-                slowTicks = SLOW_TICKS;
+                logic.tangleSeaweed();
             }
         }
 
@@ -1017,10 +696,10 @@ class GamePanel extends JPanel {
                     p.getScaledWidth() * 0.8, p.getScaledHeight() * 0.8))) {
                 it.remove();
                 if ("heart".equals(p.getKind())) {
-                    lives = Math.min(MAX_LIVES, lives + 1);
+                    logic.collectHeart();
                 } else {
                     // Compass power-up: reveal the treasure bearing 3-5 seconds
-                    compassTicks = (int) rnd(COMPASS_MIN_TICKS, COMPASS_MAX_TICKS);
+                    logic.collectCompass();
                 }
             }
         }
@@ -1031,7 +710,7 @@ class GamePanel extends JPanel {
             if (shipBox.intersects(rectAround(hz.getX(), hz.getY(),
                     hz.getScaledWidth() * 0.6, hz.getScaledHeight() * 0.6))) {
                 it.remove();
-                takeHit();
+                logic.takeHit();
                 return; // one hit per tick is plenty
             }
         }
@@ -1042,8 +721,8 @@ class GamePanel extends JPanel {
             if (shipBox.intersects(rectAround(b.getX(), b.getY(),
                     b.getRadius() * 2.4, b.getRadius() * 2.4))) {
                 it.remove();
-                if (invulnTicks == 0) {
-                    takeHit();
+                if (logic.getInvulnTicks() == 0) {
+                    logic.takeHit();
                     return;
                 }
             }
@@ -1056,30 +735,22 @@ class GamePanel extends JPanel {
      * final level the voyage ends on the victory card (with the timer
      * frozen); otherwise the game enters LEVEL_CLEAR, and once the lid
      * has played out, advanceLevel() re-seeds the map and sails the ship
-     * back to its starting position with added difficulty.
+     * back to its starting position with added difficulty. The rules live
+     * in GameLogic.collectChest().
      */
     private void collectChest(ChestSprite c) {
         c.startOpening();
-        score += 100;
-        if (level >= FINAL_LEVEL) {
-            finalTicks = elapsedTicks;
-            state = VICTORY;
-        } else {
-            cheerTicks = CHEER_TICKS;
-            state = LEVEL_CLEAR;
-        }
+        logic.collectChest();
     }
 
     /*
      * advanceLevel()
-     * Runs after the lid animation: the next level begins with a freshly
-     * seeded map, the ship back at its center start, and the counters
-     * cleaned. Level 2 speeds the raiders up (see enemySpeed(),
-     * enemyFireTicks(), enemyBallSpeed()); level 3 limits the hold to
-     * L3_SHOTS cannonballs. A banner announces what changed.
+     * Runs after the lid animation: GameLogic bumps the level, cleans the
+     * counters and centers the ship (level 2 speeds the raiders up, level 3
+     * limits the hold); the panel clears the sea, re-seeds a fresh map and
+     * raises the banner.
      */
     private void advanceLevel() {
-        level++;
         hazards.clear();
         seaweeds.clear();
         powerups.clear();
@@ -1088,22 +759,10 @@ class GamePanel extends JPanel {
         enemies.clear();
         enemyBalls.clear();
         scenery.clear();
-        shootTicks = 0;
-        fireCooldown = 0;
-        invulnTicks = 0;
-        compassTicks = 0;
-        slowTicks = 0;
-        spawnTimer = SEAWEED_SPAWN_TICKS;
-        enemyTimer = FIRST_ENEMY_DELAY;
-        shotsLeft = level >= 3 ? L3_SHOTS : UNLIMITED_SHOTS;
-        ship.setX(worldW() / 2.0);
-        ship.setY(worldH() / 2.0);
-        shootShip.setX(ship.getX());
-        shootShip.setY(ship.getY());
+        logic.advanceLevel(worldW(), worldH());
+        syncShipSprites();
         seedWorld();
-        bannerTicks = BANNER_TICKS;
         updateCamera();
-        state = PLAYING;
     }
 
     /*
@@ -1111,74 +770,24 @@ class GamePanel extends JPanel {
      * DEMO SKIP button: jumps straight to the next seeded map (or to the
      * victory card on the final level) without hunting for the chest. A
      * skip during the lid cheer resolves instantly; the voyage timer keeps
-     * running, and end cards ignore the button.
+     * running, and end cards ignore the button. GameLogic decides when the
+     * panel must re-seed.
      */
     private void skipLevel() {
-        if (state == LEVEL_CLEAR) {
-            cheerTicks = 0;
-            advanceLevel();
-        } else if (state == PLAYING) {
-            if (level >= FINAL_LEVEL) {
-                finalTicks = elapsedTicks;
-                state = VICTORY;
-            } else {
-                advanceLevel();
-            }
+        boolean reseed = logic.skipLevel(worldW(), worldH());
+        if (reseed) {
+            hazards.clear();
+            seaweeds.clear();
+            powerups.clear();
+            chests.clear();
+            cannonballs.clear();
+            enemies.clear();
+            enemyBalls.clear();
+            scenery.clear();
+            syncShipSprites();
+            seedWorld();
+            updateCamera();
         }
-    }
-
-    /*
-     * takeHit()
-     * Shared damage routine: one life, a fresh blinking grace window, and
-     * game over when the last heart is spent.
-     */
-    private void takeHit() {
-        if (state != PLAYING) {
-            return; // the voyage already ended
-        }
-        lives--;
-        invulnTicks = INVULN_TICKS;
-        if (lives <= 0) {
-            finalTicks = elapsedTicks;
-            state = GAME_OVER;
-        }
-    }
-
-    // Format a tick count as m:ss for the voyage timer
-    private static String formatTime(long ticks) {
-        long seconds = (ticks * TICK_MS) / 1000;
-        return (seconds / 60) + ":" + String.format("%02d", seconds % 60);
-    }
-
-    // ---- Geometry helpers -------------------------------------------------
-
-    // The ship's vulnerable box: narrower than the art so near-misses feel fair
-    private Rectangle shipHitbox() {
-        int w = (int) (ship.getScaledWidth() * 0.55);
-        int h = (int) (ship.getScaledHeight() * 0.45);
-        return rectAround(ship.getX(), ship.getY(), w, h);
-    }
-
-    // Build an axis-aligned rectangle of the given size centered on (x, y)
-    private static Rectangle rectAround(double x, double y, double w, double h) {
-        return new Rectangle((int) (x - w / 2), (int) (y - h / 2), (int) w, (int) h);
-    }
-
-    // World/screen coordinate helpers
-    private double toScreenX(double worldX) {
-        return worldX - camX;
-    }
-
-    private double toScreenY(double worldY) {
-        return worldY - camY;
-    }
-
-    private static double clampTo(double v, double lo, double hi) {
-        return Math.max(lo, Math.min(hi, v));
-    }
-
-    private double rnd(double lo, double hi) {
-        return lo + rng.nextDouble() * (hi - lo);
     }
 
     // ---- Rendering --------------------------------------------------------
@@ -1247,11 +856,11 @@ class GamePanel extends JPanel {
         drawCompass(g2, w, h);
         drawMinimap(g2, w, h);
 
-        if (bannerTicks > 0 && state == PLAYING) {
+        if (logic.getBannerTicks() > 0 && logic.getState() == GameLogic.PLAYING) {
             drawLevelBanner(g2, w, h);
         }
 
-        if (state == GAME_OVER || state == VICTORY) {
+        if (logic.getState() == GameLogic.GAME_OVER || logic.getState() == GameLogic.VICTORY) {
             drawEndCard(g2, w, h);
         }
     }
@@ -1297,10 +906,11 @@ class GamePanel extends JPanel {
      * Picks firing vs normal frames and blinks during invulnerability.
      */
     private void drawShip(Graphics2D g2) {
-        PixelSprite active = shootTicks > 0 ? shootShip : ship;
+        PixelSprite active = logic.getShootTicks() > 0 ? shootShip : ship;
 
         // Blink: hide the ship every other 4-tick window while invulnerable
-        if (invulnTicks > 0 && (invulnTicks / 4) % 2 == 0) {
+        int invuln = logic.getInvulnTicks();
+        if (invuln > 0 && (invuln / 4) % 2 == 0) {
             return;
         }
 
@@ -1310,7 +920,7 @@ class GamePanel extends JPanel {
         active.draw(g2, sx, sy, getWidth(), getHeight());
 
         // Tangled in seaweed: a few green wisps cling to the hull
-        if (slowTicks > 0) {
+        if (logic.getSlowTicks() > 0) {
             g2.setColor(new Color(60, 150, 70, 160));
             int sw = active.getScaledWidth();
             int sh = active.getScaledHeight();
@@ -1327,16 +937,20 @@ class GamePanel extends JPanel {
      * while the reveal is active, and the HOME button.
      */
     private void drawHud(Graphics2D g2, int w) {
+        int compassTicks = logic.getCompassTicks();
+        int slowTicks = logic.getSlowTicks();
+        int shotsLeft = logic.getShotsLeft();
+
         g2.setColor(Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 20));
-        g2.drawString("Score: " + score, 14, 28);
-        g2.drawString("Level " + level, 14, 54);
+        g2.drawString("Score: " + logic.getScore(), 14, 28);
+        g2.drawString("Level " + logic.getLevel(), 14, 54);
 
         // Running voyage timer: freezes on the end card
-        g2.drawString("Time: " + formatTime(elapsedTicks), 14, 80);
+        g2.drawString("Time: " + GameLogic.formatTime(logic.getElapsedTicks()), 14, 80);
 
         // Ammo: only shown once the levels start rationing the powder
-        if (shotsLeft != UNLIMITED_SHOTS) {
+        if (shotsLeft != GameLogic.UNLIMITED_SHOTS) {
             g2.setColor(shotsLeft <= 3 ? new Color(255, 120, 100) : Color.WHITE);
             g2.drawString("Shots: " + shotsLeft, 14, 106);
             g2.setColor(Color.WHITE);
@@ -1344,25 +958,26 @@ class GamePanel extends JPanel {
 
         // Hearts: one icon per remaining life, right-aligned under the
         // DEMO SKIP button
+        int lives = logic.getLives();
         for (int i = 0; i < lives; i++) {
             double hx = w - 44 - i * 70;
             heartIcon.draw(g2, hx, 76, w, getHeight());
         }
 
-        int noteY = (shotsLeft == UNLIMITED_SHOTS) ? 104 : 130;
+        int noteY = (shotsLeft == GameLogic.UNLIMITED_SHOTS) ? 104 : 130;
         if (compassTicks > 0) {
             g2.setColor(new Color(242, 224, 170));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
             noteY += 24;
-            g2.drawString("COMPASS " + ((compassTicks * TICK_MS) / 1000 + 1) + "s", 14, noteY);
+            g2.drawString("COMPASS " + GameLogic.hudSeconds(compassTicks) + "s", 14, noteY);
         }
         if (slowTicks > 0) {
             g2.setColor(new Color(120, 220, 130));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
             noteY += 24;
-            g2.drawString("SEAWEED SLOWED " + ((slowTicks * TICK_MS) / 1000 + 1) + "s", 14, noteY);
+            g2.drawString("SEAWEED SLOWED " + GameLogic.hudSeconds(slowTicks) + "s", 14, noteY);
         }
-        if (state == VICTORY) {
+        if (logic.getState() == GameLogic.VICTORY) {
             g2.setColor(new Color(242, 193, 78));
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
             noteY += 24;
@@ -1419,7 +1034,7 @@ class GamePanel extends JPanel {
      */
     private void drawCompass(Graphics2D g2, int w, int h) {
         // The dial only appears while a compass power-up reveal is running
-        if (compassTicks <= 0) {
+        if (logic.getCompassTicks() <= 0) {
             return;
         }
         double cx = COMPASS_PAD;
@@ -1430,8 +1045,8 @@ class GamePanel extends JPanel {
         // The reveal aims at the hidden treasure the whole time it is shown
         if (!chests.isEmpty()) {
             ChestSprite c = chests.get(0);
-            dx = c.getX() - ship.getX();
-            dy = c.getY() - ship.getY();
+            dx = c.getX() - logic.getShipX();
+            dy = c.getY() - logic.getShipY();
         }
 
         compass.draw(g2, cx, cy, dx, dy, w, h);
@@ -1463,11 +1078,11 @@ class GamePanel extends JPanel {
 
         // Reef walls as grey blocks so the safe lanes can be planned
         g2.setColor(new Color(150, 150, 160));
-        double cw = (double) mapW / Math.max(1, wallCols);
-        double chh = (double) mapH / Math.max(1, wallRows);
-        for (int r = 0; r < wallRows; r++) {
-            for (int c = 0; c < wallCols; c++) {
-                if (wallGrid[r][c]) {
+        double cw = (double) mapW / Math.max(1, reef.getCols());
+        double chh = (double) mapH / Math.max(1, reef.getRows());
+        for (int r = 0; r < reef.getRows(); r++) {
+            for (int c = 0; c < reef.getCols(); c++) {
+                if (reef.solidCell(r, c)) {
                     g2.fillRect(mx + (int) (c * cw), my + (int) (r * chh),
                             Math.max(1, (int) Math.ceil(cw)),
                             Math.max(1, (int) Math.ceil(chh)));
@@ -1497,7 +1112,8 @@ class GamePanel extends JPanel {
 
         // The ship
         g2.setColor(Color.WHITE);
-        g2.fillOval(mx + (int) (ship.getX() * kx) - 2, my + (int) (ship.getY() * ky) - 2, 5, 5);
+        g2.fillOval(mx + (int) (logic.getShipX() * kx) - 2,
+                my + (int) (logic.getShipY() * ky) - 2, 5, 5);
     }
 
     // Dim overlay + final score card: victory when the last treasure is
@@ -1507,17 +1123,18 @@ class GamePanel extends JPanel {
         g2.setColor(new Color(0, 0, 0, 160));
         g2.fillRect(0, 0, w, h);
 
-        g2.setColor(state == VICTORY ? new Color(242, 193, 78) : Color.WHITE);
+        g2.setColor(logic.getState() == GameLogic.VICTORY
+                ? new Color(242, 193, 78) : Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 42));
-        String msg = state == VICTORY ? "Treasure Claimed!" : "Game Over!";
+        String msg = logic.getState() == GameLogic.VICTORY ? "Treasure Claimed!" : "Game Over!";
         g2.drawString(msg, (w - g2.getFontMetrics().stringWidth(msg)) / 2, h / 2 - 60);
 
         g2.setColor(Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 24));
-        String scoreMsg = "Final score: " + score + "  (Level " + level + ")";
+        String scoreMsg = "Final score: " + logic.getScore() + "  (Level " + logic.getLevel() + ")";
         g2.drawString(scoreMsg, (w - g2.getFontMetrics().stringWidth(scoreMsg)) / 2, h / 2 - 10);
 
-        String timeMsg = "Voyage time: " + formatTime(finalTicks);
+        String timeMsg = "Voyage time: " + GameLogic.formatTime(logic.getFinalTicks());
         g2.drawString(timeMsg, (w - g2.getFontMetrics().stringWidth(timeMsg)) / 2, h / 2 + 24);
 
         String againMsg = "Press ENTER to sail again, or click HOME for the title screen";
@@ -1527,8 +1144,9 @@ class GamePanel extends JPanel {
 
     // Brief gold banner shown when a new level begins
     private void drawLevelBanner(Graphics2D g2, int w, int h) {
-        String msg = level >= 3 ? "LEVEL " + level + " - ONLY " + L3_SHOTS + " CANNON SHOTS!"
-                : "LEVEL " + level + " - ENEMIES SAIL AND SHOOT FASTER!";
+        String msg = logic.getLevel() >= 3
+                ? "LEVEL " + logic.getLevel() + " - ONLY " + GameLogic.L3_SHOTS + " CANNON SHOTS!"
+                : "LEVEL " + logic.getLevel() + " - ENEMIES SAIL AND SHOOT FASTER!";
         g2.setFont(new Font("SansSerif", Font.BOLD, 30));
         int tw = g2.getFontMetrics().stringWidth(msg);
         int bx = (w - tw) / 2 - 18;
@@ -1538,6 +1156,33 @@ class GamePanel extends JPanel {
         g2.setColor(new Color(242, 193, 78));
         g2.drawRoundRect(bx, by, tw + 36, 52, 14, 14);
         g2.drawString(msg, bx + 18, by + 34);
+    }
+
+    // ---- Geometry helpers -------------------------------------------------
+
+    // The ship's vulnerable box: narrower than the art so near-misses feel fair
+    private Rectangle shipHitbox() {
+        int w = (int) (ship.getScaledWidth() * GameLogic.HULL_W_RATIO);
+        int h = (int) (ship.getScaledHeight() * GameLogic.HULL_H_RATIO);
+        return rectAround(logic.getShipX(), logic.getShipY(), w, h);
+    }
+
+    // Build an axis-aligned rectangle of the given size centered on (x, y)
+    private static Rectangle rectAround(double x, double y, double w, double h) {
+        return new Rectangle((int) (x - w / 2), (int) (y - h / 2), (int) w, (int) h);
+    }
+
+    // World/screen coordinate helpers
+    private double toScreenX(double worldX) {
+        return worldX - camX;
+    }
+
+    private double toScreenY(double worldY) {
+        return worldY - camY;
+    }
+
+    private double rnd(double lo, double hi) {
+        return lo + rng.nextDouble() * (hi - lo);
     }
 
     // ---- Restart ----------------------------------------------------------
@@ -1555,31 +1200,11 @@ class GamePanel extends JPanel {
         enemies.clear();
         enemyBalls.clear();
         scenery.clear();
-        score = 0;
-        lives = 3;
-        level = 1;
-        shootTicks = 0;
-        fireCooldown = 0;
-        invulnTicks = 0;
-        compassTicks = 0;
-        bannerTicks = 0;
-        slowTicks = 0;
-        cheerTicks = 0;
-        shotsLeft = UNLIMITED_SHOTS;
-        elapsedTicks = 0;
-        finalTicks = 0;
-        spawnTimer = SEAWEED_SPAWN_TICKS;
-        enemyTimer = FIRST_ENEMY_DELAY;
-        ship.setFlipped(false);
-        shootShip.setFlipped(false);
-        ship.setX(worldW() / 2.0);
-        ship.setY(worldH() / 2.0);
-        shootShip.setX(ship.getX());
-        shootShip.setY(ship.getY());
+        logic.resetGame(worldW(), worldH());
+        syncShipSprites();
         seedWorld();
         worldSeeded = true;
         updateCamera();
-        state = PLAYING;
     }
 
     /*
@@ -1615,7 +1240,7 @@ class GamePanel extends JPanel {
         @Override
         public void keyPressed(KeyEvent e) {
             keysDown.add(e.getKeyCode());
-            if (state != PLAYING && e.getKeyCode() == KeyEvent.VK_ENTER) {
+            if (logic.getState() != GameLogic.PLAYING && e.getKeyCode() == KeyEvent.VK_ENTER) {
                 resetGame();
             }
             if (e.getKeyCode() == KeyEvent.VK_SPACE) {

@@ -766,3 +766,104 @@ java -cp out Main
   mutations by hand like `DemoSkipTest`, which removes a
   `ConcurrentModificationException` race between `seedWorld()` and
   `paintComponent` (test-only change, not a game regression).
+
+---
+
+## 🧪 Session 8 (December 12, 2026) — logic extracted for JUnit testing
+
+### 1. Why: GamePanel's rules were untestable headlessly
+
+- The user asked for JUnit tests over the movement and game logic and
+  allowed relocating that logic into dedicated files. All rules lived
+  inside `GamePanel` behind a `JPanel`, a Swing `Timer`, and sprite
+  objects, so nothing could be exercised without a GUI. This session
+  moves the *rules* out and leaves the *presentation* behind.
+
+### 2. `GameLogic.java` (new) — the pure rules engine
+
+- One headless class, zero Swing/AWT/sprite imports, holding every
+  authoritative constant (previously private to `GamePanel`) as
+  `public static final`: speeds, tick counts, spawn cadence, ammo
+  rules, scoring, hitbox ratios, muzzle offsets, and the
+  `PLAYING/GAME_OVER/VICTORY/LEVEL_CLEAR` state ids.
+- Owns all mutable voyage state (score, lives, level, shotsLeft, ship
+  position/facing, camera, every countdown tick) with getters/setters
+  so tests can drive exact scenarios.
+- Movement: `moveShip(ShipInput, halfW, halfH, hullW, hullH, worldW,
+  worldH, Blocker)` — WASD sailing, seaweed slow factor, world clamps,
+  and per-axis reef hull-slide — takes wall logic through a one-method
+  `GameLogic.Blocker` interface (`OPEN_WATER` provided), so it runs on
+  an empty sea or against any test grid. `facingFrom()` keeps the
+  original quirk that RIGHT wins when both aim keys are held.
+- Cannon: `tryFire()` gates on state/cooldown/ammo and spends the
+  level-3 ration; `muzzlePosition()`/`cannonDir()` reproduce the
+  flip-relative muzzle math.
+- State machine: `collectChest()`, `takeHit()`, `collectHeart()`,
+  `collectCompass()`, `tangleSeaweed()`, `addEnemyKill()`,
+  `advanceLevel()`, `tickLevelClear()`, `skipLevel()`, `resetGame()`.
+- Spawning/enemy scaling helpers (`seaweedDue()`, `enemyDue()`,
+  `hazardChance()`, `enemySpeed()/enemyFireTicks()/enemyBallSpeed()`)
+  plus `cameraFor()`, `rectsOverlap()` (int-truncated
+  `Rectangle.intersects` parity), `hitsShip()`, `formatTime()`.
+- Randomness injectable: `new GameLogic(new Random(seed))` makes every
+  spawn timing and compass reveal reproducible in tests.
+
+### 3. `ReefGrid.java` (new) — the pure wall model
+
+- The `boolean[][]` reef grid extracted with all its geometry:
+  `blocked/rectBlocked/lineOpen`, the 8-direction BFS
+  `nextStepToward()` (diagonal pinch refusal intact), the
+  `waypointToward()` routing convenience, cell math
+  (`colsFor/rowsFor/cellCol/cellRow/cellCenterX/Y`), the
+  start-pocket + flood-fill connectivity validation, the 12-attempt
+  `generate(worldW, worldH, Random)` layout factory with all-sea
+  fallback, and `openSpot()` rejection sampling.
+- Implements `GameLogic.Blocker`, so `GameLogic.moveShip` sails
+  directly against real reef geometry with no adapter.
+
+### 4. `GamePanel.java` — now a thin Swing layer
+
+- Rewritten around a `GameLogic logic` field and a `ReefGrid reef`
+  field: `update()` sequences clock → seeding → `moveShip` → spawns →
+  entity motion → collisions → camera → countdowns; `fireCannon()`
+  asks `logic.tryFire()` and spawns the sprite at
+  `GameLogic.muzzlePosition`; `seedWalls()` is one
+  `ReefGrid.generate(...)` call plus per-cell sprites.
+- All rendering, key/mouse handling, buttons, glints/scenery, and the
+  sprite lists stay untouched; `syncShipSprites()` mirrors logic state
+  into the ship sprites. No observable gameplay change.
+
+### 5. `GameLogicTest.java` (new) — 65 JUnit 5 tests
+
+- Ten `@Nested` suites with `@DisplayName`s: **ShipMovement** (per-axis
+  sail, slow factor/expiry, world clamps, reef axis-slide, facing
+  tie-break, centering), **Cannon** (muzzle/direction, anim+cooldown
+  arming, unlimited vs level-3 rationed powder, dry-fire refusal,
+  non-PLAYING gating), **DamageAndPickups** (lives, invulnerability,
+  death freeze, kill bounty, chest cheer, heart cap, compass reveal
+  range, seaweed tangle), **LevelFlow** (cheer cadence, advance
+  cleanup/recenter/banner, ammo switch at 3, final-chest victory,
+  every DEMO SKIP branch, reset), **Spawning** (seaweed/enemy cadence,
+  first-volley delay, hazard ramp), **EnemyScaling**, **Camera**,
+  **GeometryAndTime**, **ReefWalls** (cell math, point/box blocking,
+  sight lines, BFS guards + deterministic hops + pinch refusal,
+  connectivity over 15 seeds, waypoint routing), **SharedConstants**.
+
+### 6. File inventory now
+
+| File | Status |
+| --- | --- |
+| `GameLogic.java` | **New** — headless rules engine (all constants + state + movement/cannon/damage/level/spawn/camera math, `Blocker` seam, injectable `Random`) |
+| `ReefGrid.java` | **New** — pure reef grid: blocking, sight lines, BFS routing, layout generation with connectivity validation |
+| `GamePanel.java` | **Rewritten** — rendering/input/loop shell delegating every rule to `GameLogic`/`ReefGrid` |
+| `GameLogicTest.java` | **New** — 65-test JUnit 5 suite over the extracted logic |
+| Others | Unchanged |
+
+### 7. Verification this session
+
+- `javac` clean on all main sources; test suite compiles against the
+  root `junit-platform-console-standalone-1.14.3.jar`.
+- Run headlessly with:
+  `javac -cp "junit-platform-console-standalone-1.14.3.jar:out" -d out GameLogicTest.java && java -jar junit-platform-console-standalone-1.14.3.jar execute --class-path "out:junit-platform-console-standalone-1.14.3.jar" --select-class GameLogicTest`
+- **65/65 tests green**, no GUI, no timers, fully deterministic via
+  seeded `Random`.
