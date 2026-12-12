@@ -15,7 +15,7 @@
 class EnemyShipSprite extends PixelSprite {
 
     // How many ticks each muzzle-flash frame stays up during a volley
-    private static final int FIRE_TICKS_PER_FRAME = 3;
+    private static final int FIRE_TICKS_PER_FRAME = 2;
 
     // Chase velocity in pixels per game tick (points at the player)
     private double vx;
@@ -48,12 +48,31 @@ class EnemyShipSprite extends PixelSprite {
      * and advances the one-shot firing animation when a volley is playing.
      */
     public void update(double shipX, double shipY, double speed, double minDist) {
-        double dx = shipX - getX();
-        double dy = shipY - getY();
+        update(shipX, shipY, speed, minDist, shipX, shipY);
+    }
+
+    /*
+     * update() with a steering waypoint
+     * Chases the player's hull but sails toward (targetX, targetY) instead
+     * of cutting straight across: the game panel passes a waypoint on the
+     * shortest reef-free route whenever a wall breaks the line, so raiders
+     * visibly sail around stone. It still heaves to once it holds off the
+     * player at minDist.
+     */
+    public void update(double shipX, double shipY, double speed, double minDist,
+                       double targetX, double targetY) {
+        double dx = targetX - getX();
+        double dy = targetY - getY();
         double dist = Math.hypot(dx, dy);
-        if (dist > 1 && dist > minDist) {
+        double toPlayer = Math.hypot(shipX - getX(), shipY - getY());
+        if (dist > 1 && toPlayer > minDist) {
             this.vx = dx / dist * speed;
             this.vy = dy / dist * speed;
+        } else if (dist > 1 && toPlayer <= minDist && (targetX != shipX || targetY != shipY)) {
+            // Close on the player but still one hop from the waypoint:
+            // finish easing around the reef instead of parking
+            this.vx = dx / dist * speed * 0.5;
+            this.vy = dy / dist * speed * 0.5;
         } else {
             this.vx = 0;
             this.vy = 0;

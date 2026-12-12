@@ -46,7 +46,13 @@ public class Main {
                 @Override
                 public void onInstructions() {
                     JOptionPane.showMessageDialog(frame,
-                            "Sail your ship, dodge the seaweed, and collect treasure!\n"
+                            "Sail your ship, dodge the seaweed, and collect treasure!\n" +
+                            "1.) WASD to move your ship, orientation matters when shooting cannons\n" +
+                            "2.) Spacebar to shoot cannons - they can destroy enemies and obstacles\n" + 
+                            "3.) Compass power ups around the map give you a 3 second compass on the bottom left indicating direction of treasure\n" +
+                            "4.) There a 3 levels in total, each one harder than the previous one. Collect all the treasure in each level to finish the game\n" +
+                            "\n" +
+                            "Demo instructions: the button on the top right in the main game screen will let you skip through levels\n" 
                                     + "Full instructions coming soon.",
                             "How to Play",
                             JOptionPane.INFORMATION_MESSAGE);

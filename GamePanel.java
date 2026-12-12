@@ -3,7 +3,9 @@ import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Random;
@@ -31,8 +33,12 @@ import javax.swing.*;
  * compass power-up is collected: for the next 3-5 seconds its needle aims
  * at the hidden chest, updating live from the sprites' relative positions
  * as the ship sails. Seaweed
- * sprouts at random intervals across the sea; grazing it tangles the
- * rigging and slows the ship for 4 seconds. Hearts grant an extra life.
+ * sprouts at random intervals across the sea and sways slowly back and
+ * forth over the patch it took root in (it never homes in on the player);
+ * grazing it tangles the rigging and slows the ship for 4 seconds. Lines of
+ * reef wall (wallSprite/) tile parts of the sea: no hull and no cannonball
+ * can cross them, so raiders steer around the stone along the shortest open
+ * route and shots break against it. Hearts grant an extra life.
  * The voyage runs through three levels, and a new level is reached by
  * CLAIMING THE TREASURE CHEST: the lid opens, then the map is re-seeded
  * and the ship returns to its center start with added difficulty. Level
@@ -89,7 +95,7 @@ class GamePanel extends JPanel {
     // Enemy warships: chase the player and fire life-taking cannonballs
     private static final int ENEMY_SCALE = 3;           // 32px art * 3 = 96px hull
     private static final double ENEMY_SPEED = 3.2;      // px per tick, slower than the ship
-    private static final double ENEMY_SPEED_L2 = 6.8;   // px per tick from level 2 on: they outrun you
+    private static final double ENEMY_SPEED_L2 = 8.6;   // px per tick from level 2/3 on: they outrun you
     private static final int MAX_ENEMIES = 6;
     private static final int ENEMY_SPAWN_TICKS = 120;   // a new raider every ~8s
     private static final int ENEMY_FIRE_TICKS = 70;     // ~4.5s between enemy volleys
@@ -100,6 +106,18 @@ class GamePanel extends JPanel {
     private static final int ENEMY_MIN_DIST = 150;      // raiders heave to off the hull
     private static final int ENEMY_KILL_SCORE = 25;     // one cannonball = one wreck
     private static final int FIRST_ENEMY_DELAY = 90;    // grace period before raiders
+
+    // Reef walls: solid stone tiles no hull and no cannonball can cross
+    private static final int WALL_SCALE = 3;            // 32px art * 3 = 96px block
+    private static final int WALL_CELL = 32 * WALL_SCALE;  // collision grid cell (px)
+    private static final int START_CLEAR_CELLS = 2;     // open-water pocket radius around the start
+
+    // The eight cells a ship can step to; diagonals are refused when they
+    // would pinch between two corners of stone
+    private static final int[][] WALL_NEIGHBORS = {
+            {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+            {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
+    };
 
     // HUD compass: dial size and placement (bottom-left corner)
     private static final int COMPASS_SCALE = 2;         // 32px dial * 2 = 64px
@@ -138,6 +156,12 @@ class GamePanel extends JPanel {
     private final ArrayList<CannonballSprite> cannonballs;
     private final ArrayList<EnemyShipSprite> enemies;   // chasing warships
     private final ArrayList<EnemyBallSprite> enemyBalls; // their red cannonballs
+    // Reef walls: static stone sprites plus a coarse solid-cell grid that
+    // blocks hulls and cannonballs alike (true = impassable cell)
+    private final ArrayList<PixelSprite> walls = new ArrayList<>();
+    private boolean[][] wallGrid = new boolean[0][0];
+    private int wallCols = 0;
+    private int wallRows = 0;
 
     // HUD heart icon (drawn repeatedly for each remaining life)
     private final PixelSprite heartIcon;
@@ -240,10 +264,14 @@ class GamePanel extends JPanel {
         int ww = worldW();
         int wh = worldH();
 
+        // Reef walls go up first so every other placement can dodge the stone
+        seedWalls(ww, wh);
+
         // Static scenery: rocks and seaweed patches on the seabed (frame frozen)
         for (int i = 0; i < 40; i++) {
             String folder = (i % 2 == 0) ? "RocksObjectSprite" : "seaweedSprite";
-            PixelSprite patch = new PixelSprite(folder, rnd(60, ww - 60), rnd(60, wh - 60),
+            double[] spot = openSpot(60, ww - 60, 60, wh - 60);
+            PixelSprite patch = new PixelSprite(folder, spot[0], spot[1],
                     (i % 2 == 0) ? 3 : 4, false);
             patch.setAnimate(false);
             scenery.add(patch);
@@ -259,9 +287,17 @@ class GamePanel extends JPanel {
         }
 
         // One single treasure chest, hidden out toward a random map corner,
-        // far from the ship's world-center start and off the minimap
-        double chestX = (rng.nextBoolean() ? rnd(0.06, 0.18) : rnd(0.82, 0.94)) * ww;
-        double chestY = (rng.nextBoolean() ? rnd(0.06, 0.18) : rnd(0.82, 0.94)) * wh;
+        // far from the ship's world-center start and off the minimap; never
+        // entombed inside a reef wall
+        double chestX = ww / 2.0;
+        double chestY = wh / 2.0;
+        for (int tries = 0; tries < 40; tries++) {
+            chestX = (rng.nextBoolean() ? rnd(0.06, 0.18) : rnd(0.82, 0.94)) * ww;
+            chestY = (rng.nextBoolean() ? rnd(0.06, 0.18) : rnd(0.82, 0.94)) * wh;
+            if (!rectBlocked(chestX, chestY, CHEST_SCALE * 32 * 0.9, CHEST_SCALE * 32 * 0.9)) {
+                break;
+            }
+        }
         chests.add(new ChestSprite(chestX, chestY, CHEST_SCALE));
         // A cluster of rock patches around it breaks up the outline
         for (int i = 0; i < 3; i++) {
@@ -394,6 +430,16 @@ class GamePanel extends JPanel {
         int halfH = ship.getScaledHeight() / 2;
         x = Math.max(halfW, Math.min(worldW() - halfW, x));
         y = Math.max(halfH, Math.min(worldH() - halfH, y));
+        // Reef walls stop the hull on the axis it tried to cross, so sailing
+        // at an angle still slides it along the stone instead of phasing in
+        double hullW = ship.getScaledWidth() * 0.6;
+        double hullH = ship.getScaledHeight() * 0.45;
+        if (rectBlocked(x, ship.getY(), hullW, hullH)) {
+            x = ship.getX();
+        }
+        if (rectBlocked(x, y, hullW, hullH)) {
+            y = ship.getY();
+        }
         ship.setX(x);
         ship.setY(y);
         shootShip.setX(x);
@@ -478,52 +524,66 @@ class GamePanel extends JPanel {
     private void addEnemyShip(int ww, int wh) {
         double x;
         double y;
+        boolean topBottom;
         switch (rng.nextInt(4)) {
             case 0:
                 x = rnd(80, ww - 80);
                 y = 80;
+                topBottom = true;
                 break;
             case 1:
                 x = rnd(80, ww - 80);
                 y = wh - 80;
+                topBottom = true;
                 break;
             case 2:
                 x = 80;
                 y = rnd(80, wh - 80);
+                topBottom = false;
                 break;
             default:
                 x = ww - 80;
                 y = rnd(80, wh - 80);
+                topBottom = false;
+        }
+        // Drop the raider in open water: slide along the edge off any stone
+        for (int i = 0; i < 24 && wallBlocked(x, y); i++) {
+            if (topBottom) {
+                x = rnd(80, ww - 80);
+            } else {
+                y = rnd(80, wh - 80);
+            }
         }
         // Stagger the opening volley so a pack does not fire in unison
         enemies.add(new EnemyShipSprite(x, y, ENEMY_SCALE,
                 (int) rnd(30, enemyFireTicks())));
     }
 
-    // Place a rock hazard at a random world spot
+    // Place a rock hazard at a random open world spot
     private void addRandomHazard(int ww, int wh) {
-        double x = rnd(60, ww - 60);
-        double y = rnd(60, wh - 60);
-        hazards.add(new FloatingSprite("RocksObjectSprite", x, y, 3, false, 0, 0));
+        double[] spot = openSpot(60, ww - 60, 60, wh - 60);
+        hazards.add(new FloatingSprite("RocksObjectSprite", spot[0], spot[1], 3, false, 0, 0));
     }
 
-    // Sprout a drifting seaweed frond at a random world spot
+    // Sprout a seaweed frond at a random open world spot. It sways slowly
+    // back and forth around the patch it took root in — a fixed little beat
+    // of its own, never a reaction to where the player is sailing.
     private void addRandomSeaweed(int ww, int wh) {
-        double x = rnd(60, ww - 60);
-        double y = rnd(60, wh - 60);
-        double vx = rnd(-0.35, 0.35);
-        double vy = rnd(-0.25, 0.25);
-        seaweeds.add(new FloatingSprite("seaweedSprite", x, y, 3, true, vx, vy));
+        double[] spot = openSpot(150, ww - 150, 150, wh - 150);
+        FloatingSprite weed = new FloatingSprite("seaweedSprite",
+                spot[0], spot[1], 3, true, 0, 0);
+        // amplitude (px) and swing rate (radians/tick) stay well away from stone
+        weed.setSway(rnd(45, 105), rnd(0.02, 0.05));
+        seaweeds.add(weed);
     }
 
-    // Place a heart or compass power-up at a random world spot
+    // Place a heart or compass power-up at a random open world spot
     private void addRandomPowerup(int ww, int wh) {
-        double x = rnd(60, ww - 60);
-        double y = rnd(60, wh - 60);
+        double[] spot = openSpot(60, ww - 60, 60, wh - 60);
         boolean isHeart = Math.random() < 0.4;
         String folder = isHeart ? "heartSprite" : "compassSprites/compassPowerUp";
         int scale = isHeart ? 2 : 3;
-        powerups.add(new FloatingSprite(folder, x, y, scale, true, 0, 0,
+        powerups.add(new FloatingSprite(folder, spot[0], spot[1], scale, true, 0, 0,
                 isHeart ? "heart" : "compass"));
     }
 
@@ -542,12 +602,250 @@ class GamePanel extends JPanel {
         return level >= 2 ? ENEMY_BALL_SPEED_L2 : ENEMY_BALL_SPEED;
     }
 
+    // ---- Reef walls -------------------------------------------------------
+
+    /*
+     * seedWalls()
+     * Raises a few reef walls (wallSprite/, 32px art at scale 3 = 96px
+     * blocks) as straight runs of stone across the sea. The layout lives in
+     * a coarse solid-cell grid: no hull and no cannonball can cross a stone
+     * cell. Runs never touch the pocket of open water around the world-
+     * center start, and a flood fill rejects any layout that would leave an
+     * enclosed sea, so every spot on the map stays sailable.
+     */
+    private void seedWalls(int ww, int wh) {
+        walls.clear();
+        wallCols = Math.max(1, (int) Math.ceil(ww / (double) WALL_CELL));
+        wallRows = Math.max(1, (int) Math.ceil(wh / (double) WALL_CELL));
+        int centerC = (int) (ww / 2.0 / WALL_CELL);
+        int centerR = (int) (wh / 2.0 / WALL_CELL);
+
+        boolean[][] grid = null;
+        for (int attempt = 0; attempt < 12 && grid == null; attempt++) {
+            boolean[][] grown = new boolean[wallRows][wallCols];
+            int runs = 4 + rng.nextInt(3);
+            for (int i = 0; i < runs; i++) {
+                boolean horizontal = rng.nextBoolean();
+                int len = 3 + rng.nextInt(4);
+                if (horizontal) {
+                    int r = 1 + rng.nextInt(Math.max(1, wallRows - 2));
+                    int c0 = 1 + rng.nextInt(Math.max(1, wallCols - len - 1));
+                    for (int c = c0; c < c0 + len && c < wallCols - 1; c++) {
+                        if (!inStartPocket(c, r, centerC, centerR)) {
+                            grown[r][c] = true;
+                        }
+                    }
+                } else {
+                    int c = 1 + rng.nextInt(Math.max(1, wallCols - 2));
+                    int r0 = 1 + rng.nextInt(Math.max(1, wallRows - len - 1));
+                    for (int r = r0; r < r0 + len && r < wallRows - 1; r++) {
+                        if (!inStartPocket(c, r, centerC, centerR)) {
+                            grown[r][c] = true;
+                        }
+                    }
+                }
+            }
+            if (openWaterConnected(grown, centerC, centerR)) {
+                grid = grown;
+            }
+        }
+        if (grid == null) {
+            grid = new boolean[wallRows][wallCols]; // cramped map: keep it all sea
+        }
+
+        // One static wall block per solid cell; a random frame varies the stone
+        for (int r = 0; r < wallRows; r++) {
+            for (int c = 0; c < wallCols; c++) {
+                if (grid[r][c]) {
+                    double cx = Math.min((c + 0.5) * WALL_CELL, ww - WALL_CELL / 2.0);
+                    double cy = Math.min((r + 0.5) * WALL_CELL, wh - WALL_CELL / 2.0);
+                    PixelSprite block = new PixelSprite("wallSprite", cx, cy, WALL_SCALE, false);
+                    block.setAnimate(false);
+                    if (block.getFrameCount() > 1) {
+                        block.setFrameIndex(rng.nextInt(block.getFrameCount()));
+                    }
+                    walls.add(block);
+                }
+            }
+        }
+        wallGrid = grid;
+    }
+
+    // True for cells inside the guaranteed-open pocket around the start
+    private static boolean inStartPocket(int c, int r, int centerC, int centerR) {
+        return Math.abs(c - centerC) <= START_CLEAR_CELLS
+                && Math.abs(r - centerR) <= START_CLEAR_CELLS;
+    }
+
+    /*
+     * Flood-fills the open cells (four-way) from the start: the layout only
+     * survives when every patch of sea can still be sailed to, so the
+     * treasure can never be buried inside an airtight ring of stone.
+     */
+    private boolean openWaterConnected(boolean[][] grid, int startC, int startR) {
+        startC = (int) clampTo(startC, 0, wallCols - 1);
+        startR = (int) clampTo(startR, 0, wallRows - 1);
+        if (grid[startR][startC]) {
+            return false;
+        }
+        boolean[] seen = new boolean[wallRows * wallCols];
+        ArrayDeque<Integer> queue = new ArrayDeque<>();
+        seen[startR * wallCols + startC] = true;
+        queue.add(startR * wallCols + startC);
+        int visited = 1;
+        while (!queue.isEmpty()) {
+            int idx = queue.poll();
+            int c = idx % wallCols;
+            int r = idx / wallCols;
+            for (int[] d : WALL_NEIGHBORS) {
+                if (d[0] != 0 && d[1] != 0) {
+                    continue; // connectivity is conservative: orthogonal only
+                }
+                int nc = c + d[0];
+                int nr = r + d[1];
+                if (nc < 0 || nr < 0 || nc >= wallCols || nr >= wallRows
+                        || grid[nr][nc] || seen[nr * wallCols + nc]) {
+                    continue;
+                }
+                seen[nr * wallCols + nc] = true;
+                visited++;
+                queue.add(nr * wallCols + nc);
+            }
+        }
+        int open = 0;
+        for (int r = 0; r < wallRows; r++) {
+            for (int c = 0; c < wallCols; c++) {
+                if (!grid[r][c]) {
+                    open++;
+                }
+            }
+        }
+        return visited == open;
+    }
+
+    /*
+     * nextStepToward()
+     * One breadth-first hop over the wall grid from (c0, r0) toward
+     * (c1, r1): returns the next open cell on the shortest reef-free route
+     * (diagonals only when they do not squeeze between two corners of
+     * stone), or null when already there or no route exists.
+     */
+    private int[] nextStepToward(int c0, int r0, int c1, int r1) {
+        if (c0 < 0 || r0 < 0 || c0 >= wallCols || r0 >= wallRows
+                || c1 < 0 || r1 < 0 || c1 >= wallCols || r1 >= wallRows
+                || wallGrid[r0][c0] || wallGrid[r1][c1]
+                || (c0 == c1 && r0 == r1)) {
+            return null;
+        }
+        int start = r0 * wallCols + c0;
+        int goal = r1 * wallCols + c1;
+        int[] parent = new int[wallRows * wallCols];
+        Arrays.fill(parent, -2); // -2 unvisited, -1 the start cell
+        parent[start] = -1;
+        ArrayDeque<Integer> queue = new ArrayDeque<>();
+        queue.add(start);
+        while (!queue.isEmpty()) {
+            int idx = queue.poll();
+            if (idx == goal) {
+                break;
+            }
+            int c = idx % wallCols;
+            int r = idx / wallCols;
+            for (int[] d : WALL_NEIGHBORS) {
+                int nc = c + d[0];
+                int nr = r + d[1];
+                if (nc < 0 || nr < 0 || nc >= wallCols || nr >= wallRows
+                        || wallGrid[nr][nc]) {
+                    continue;
+                }
+                // never cut diagonally between two solid corners
+                if (d[0] != 0 && d[1] != 0
+                        && (wallGrid[r][nc] || wallGrid[nr][c])) {
+                    continue;
+                }
+                int next = nr * wallCols + nc;
+                if (parent[next] != -2) {
+                    continue;
+                }
+                parent[next] = idx;
+                queue.add(next);
+            }
+        }
+        if (parent[goal] == -2) {
+            return null;
+        }
+        int cur = goal;
+        while (parent[cur] != start) {
+            cur = parent[cur];
+        }
+        return new int[]{cur % wallCols, cur / wallCols};
+    }
+
+    // Grid cell index of a world coordinate
+    private static int cellCol(double x) {
+        return (int) Math.floor(x / WALL_CELL);
+    }
+
+    private static int cellRow(double y) {
+        return (int) Math.floor(y / WALL_CELL);
+    }
+
+    // True when (x, y) sits inside a solid wall cell
+    private boolean wallBlocked(double x, double y) {
+        int c = cellCol(x);
+        int r = cellRow(y);
+        if (c < 0 || r < 0 || c >= wallCols || r >= wallRows) {
+            return false; // past the map edge: the world clamps handle it
+        }
+        return wallGrid[r][c];
+    }
+
+    // True when any corner of the box centered on (cx, cy) overlaps stone
+    private boolean rectBlocked(double cx, double cy, double w, double h) {
+        double dx = w / 2;
+        double dy = h / 2;
+        return wallBlocked(cx - dx, cy - dy) || wallBlocked(cx + dx, cy - dy)
+                || wallBlocked(cx - dx, cy + dy) || wallBlocked(cx + dx, cy + dy);
+    }
+
+    // True when nothing but open water lies between two world points
+    private boolean lineOpen(double x0, double y0, double x1, double y1) {
+        double dist = Math.hypot(x1 - x0, y1 - y0);
+        if (dist < 1) {
+            return true;
+        }
+        double samples = Math.ceil(dist / (WALL_CELL / 3.0));
+        for (int i = 1; i < samples; i++) {
+            double t = i / samples;
+            if (wallBlocked(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Random open-water spot inside the given bounds (falls back to the last
+    // try on absurdly cramped maps; the wall runs leave plenty of sea)
+    private double[] openSpot(double x0, double x1, double y0, double y1) {
+        double x = 0;
+        double y = 0;
+        for (int i = 0; i < 40; i++) {
+            x = rnd(x0, x1);
+            y = rnd(y0, y1);
+            if (!wallBlocked(x, y)) {
+                break;
+            }
+        }
+        return new double[]{x, y};
+    }
+
     // Advance drifting seaweed, flying cannonballs, enemy ships, their
     // shot, and the chest animation
     private void moveEntities() {
         int ww = worldW();
         int wh = worldH();
-        // Drifting seaweed bounces off the outer edge of the map
+        // Seaweed sways back and forth over the patch it took root in
+        // (bounce() is a no-op safety net for fronds grown near the edge)
         for (FloatingSprite f : seaweeds) {
             f.update();
             f.bounce(ww, wh, 40);
@@ -556,20 +854,50 @@ class GamePanel extends JPanel {
             CannonballSprite b = it.next();
             b.update();
             // The ball stays visible until it sails past the edge of the
-            // screen (or the world boundary if it gets there first)
+            // screen, leaves the world, or splinters against a reef wall
             double sx = toScreenX(b.getX());
-            if (b.isOutOfWorld(ww) || sx < -40 || sx > getWidth() + 40) {
+            if (b.isOutOfWorld(ww) || sx < -40 || sx > getWidth() + 40
+                    || wallBlocked(b.getX(), b.getY())) {
                 it.remove();
             }
         }
 
-        // Enemy ships sail at the player and loose a volley when in range
+        // Enemy ships steer toward the player, routing around the reef
+        // walls, and loose a volley when they hold a clear firing lane
         for (EnemyShipSprite e : enemies) {
-            e.update(ship.getX(), ship.getY(), enemySpeed(), ENEMY_MIN_DIST);
+            double tx = ship.getX();
+            double ty = ship.getY();
+            if (!lineOpen(e.getX(), e.getY(), tx, ty)) {
+                int[] step = nextStepToward(cellCol(e.getX()), cellRow(e.getY()),
+                        cellCol(ship.getX()), cellRow(ship.getY()));
+                if (step != null) {
+                    tx = (step[0] + 0.5) * WALL_CELL;
+                    ty = (step[1] + 0.5) * WALL_CELL;
+                }
+            }
+            double oldX = e.getX();
+            double oldY = e.getY();
+            e.update(ship.getX(), ship.getY(), enemySpeed(), ENEMY_MIN_DIST, tx, ty);
+            // Stone stops the hull on the axis it tried to cross, so a raider
+            // slides along the reef instead of grinding into it
+            double ew = e.getScaledWidth() * 0.55;
+            double eh = e.getScaledHeight() * 0.4;
+            if (rectBlocked(e.getX(), e.getY(), ew, eh)) {
+                if (!rectBlocked(e.getX(), oldY, ew, eh)) {
+                    e.setY(oldY);
+                } else if (!rectBlocked(oldX, e.getY(), ew, eh)) {
+                    e.setX(oldX);
+                } else {
+                    e.setX(oldX);
+                    e.setY(oldY);
+                }
+            }
             if (e.canFire()) {
                 double dist = Math.hypot(ship.getX() - e.getX(),
                         ship.getY() - e.getY());
-                if (dist < ENEMY_RANGE) {
+                // Guns only speak when the shot has an open lane to the hull
+                if (dist < ENEMY_RANGE
+                        && lineOpen(e.getX(), e.getY(), ship.getX(), ship.getY())) {
                     // Shot leaves the gunwale just below the hull's centerline
                     enemyBalls.add(new EnemyBallSprite(
                             e.getX(), e.getY() + e.getScaledHeight() * 0.06,
@@ -580,7 +908,8 @@ class GamePanel extends JPanel {
             }
         }
 
-        // Enemy shot flies on until it leaves the screen or the world
+        // Enemy shot flies on until it leaves the screen, the world, or
+        // smashes into a reef wall
         int worldWidth = worldW();
         for (Iterator<EnemyBallSprite> it = enemyBalls.iterator(); it.hasNext(); ) {
             EnemyBallSprite b = it.next();
@@ -589,7 +918,8 @@ class GamePanel extends JPanel {
             double sy = toScreenY(b.getY());
             if (sx < -40 || sx > getWidth() + 40 || sy < -40 || sy > getHeight() + 40
                     || b.getX() < -60 || b.getX() > worldWidth + 60
-                    || b.getY() < -60 || b.getY() > worldH() + 60) {
+                    || b.getY() < -60 || b.getY() > worldH() + 60
+                    || wallBlocked(b.getX(), b.getY())) {
                 it.remove();
             }
         }
@@ -855,9 +1185,9 @@ class GamePanel extends JPanel {
 
     /*
      * paintComponent()
-     * Draw order: ocean -> scenery -> chests -> hazards -> power-ups ->
-     * cannonballs -> ship -> HUD -> minimap -> game-over overlay.
-     * Everything world-bound is shifted by the camera before drawing.
+     * Draw order: ocean -> scenery -> reef walls -> chests -> hazards ->
+     * power-ups -> cannonballs -> ship -> HUD -> minimap -> game-over
+     * overlay. Everything world-bound is shifted by the camera before drawing.
      */
     @Override
     protected void paintComponent(Graphics g) {
@@ -873,6 +1203,15 @@ class GamePanel extends JPanel {
             double sx = toScreenX(s.getX());
             double sy = toScreenY(s.getY());
             if (sx > -200 && sx < w + 200 && sy > -200 && sy < h + 200) {
+                s.draw(g2, sx, sy, w, h);
+            }
+        }
+
+        // Reef walls: solid stone the hulls and shot cannot cross
+        for (PixelSprite s : walls) {
+            double sx = toScreenX(s.getX());
+            double sy = toScreenY(s.getY());
+            if (sx > -160 && sx < w + 160 && sy > -160 && sy < h + 160) {
                 s.draw(g2, sx, sy, w, h);
             }
         }
@@ -1121,6 +1460,20 @@ class GamePanel extends JPanel {
         g2.fillRect(mx - 2, my - 2, mapW + 4, mapH + 4);
         g2.setColor(new Color(70, 140, 190));
         g2.drawRect(mx - 2, my - 2, mapW + 4, mapH + 4);
+
+        // Reef walls as grey blocks so the safe lanes can be planned
+        g2.setColor(new Color(150, 150, 160));
+        double cw = (double) mapW / Math.max(1, wallCols);
+        double chh = (double) mapH / Math.max(1, wallRows);
+        for (int r = 0; r < wallRows; r++) {
+            for (int c = 0; c < wallCols; c++) {
+                if (wallGrid[r][c]) {
+                    g2.fillRect(mx + (int) (c * cw), my + (int) (r * chh),
+                            Math.max(1, (int) Math.ceil(cw)),
+                            Math.max(1, (int) Math.ceil(chh)));
+                }
+            }
+        }
 
         // Rocks as red dots, seaweed as green dots (the chest stays hidden)
         g2.setColor(new Color(220, 90, 80));

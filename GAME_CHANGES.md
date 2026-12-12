@@ -677,3 +677,92 @@ java -cp out Main
   reset still returns to level 1. The harness stops the Swing timer and
   invokes helpers on the EDT to avoid racing `paintComponent`.
 - Live GUI launch: ~8 seconds running with zero exceptions.
+
+---
+
+## 🧱 Session 7 (December 12, 2026) — faster raiders, swaying seaweed, reef walls
+
+### 1. Levels 2–3: raiders sail faster + quicker muzzle flash
+
+- `ENEMY_SPEED_L2` 6.8 → **8.6** px/tick: from level 2 on (and level 3,
+  since the helper is a `level >= 2` check) the warships outrun the
+  6 px/tick player ship even harder than before.
+- `EnemyShipSprite.FIRE_TICKS_PER_FRAME` 3 → **2**: the five-frame
+  muzzle-flash volley now plays out ~33% faster, so the "just a little
+  bit" animation speed-up the request asked for. Cruise is a single
+  frozen frame, so the flash is the only enemy animation to quicken.
+- Ball speed/cooldown constants from session 6 stay as they were.
+
+### 2. Seaweed got moving powers (static sway, not player-driven)
+
+- `FloatingSprite` gained an optional sway: `setSway(amplitude, rate)`
+  records the plant's home spot and a random phase; `update()` then
+  slides the sprite on `sin` of its own — `x = homeX + sin(phase)*amp`
+  with a slower vertical wander at 30% amplitude. Sprites that never
+  call `setSway()` behave exactly as before (drift by `vx/vy`).
+- `addRandomSeaweed()` spawns each frond with a random amplitude
+  (45–105 px) and rate (0.02–0.05 rad/tick) — a fixed little beat that
+  ignores where the player is sailing, per the request. Spawn margin
+  grew to 150 px so even the widest sway can never exit the world.
+
+### 3. Reef walls (`wallSprite/`) — impassable stone around the map
+
+- New constants: `WALL_SCALE = 3` (32px art → 96px blocks), `WALL_CELL`
+  (collision grid pitch), `START_CLEAR_CELLS = 2`, and an 8-direction
+  `WALL_NEIGHBORS` table. New state: `walls` (one static `PixelSprite`
+  per solid cell, random frame for variety) plus a `boolean[][] wallGrid`
+  sized to the world.
+- `seedWalls()` raises 4–6 straight runs (3–6 cells long, horizontal or
+  vertical) each time the world is seeded. Guards:
+  - runs never enter the 2-cell pocket around the world-center start;
+  - every candidate layout is flood-filled (orthogonal) from the start
+    and rejected unless **all** open water is connected — the sea can
+    never be carved into airtight pools, so the chest is always
+    reachable; 12 failed attempts fall back to an all-sea grid;
+  - the chest placement is retried up to 40× until it sits off stone,
+    and rocks/powerups/seaweed/enemies all spawn via `openSpot()` /
+    `wallBlocked()` rejection sampling.
+- Collision helpers: `wallBlocked(x, y)` (point in a solid cell),
+  `rectBlocked(cx, cy, w, h)` (any hull corner in stone),
+  `lineOpen(x0, y0, x1, y1)` (sampled every ⅓ cell).
+- **Player ship**: `moveShip()` axis-separates its final move; the
+  component that would push the 60%×45% hull box into stone is undone,
+  so sailing at an angle slides along the reef instead of phasing in.
+- **Enemy ships**: when the player is behind stone, `nextStepToward()`
+  runs a BFS over the grid (diagonals refused when they'd pinch between
+  two solid corners) and the raider steers to the next route cell via a
+  new 6-arg `EnemyShipSprite.update(shipX, shipY, speed, minDist,
+  targetX, targetY)` — the 4-arg overload delegates to it unchanged.
+  Enemy hulls get the same axis-slide revert, and volleys now require a
+  clear `lineOpen` firing lane (guns only speak when the shot can fly).
+- **Cannonballs**: player and enemy shot are removed the tick their
+  center enters a solid cell — cannons do not go through walls.
+- **Rendering**: wall blocks draw between scenery and entities in
+  camera space; the minimap paints solid cells grey so the reef reads
+  at a glance. Class javadoc and draw-order notes updated.
+
+### 4. File inventory now
+
+| File | Status |
+| --- | --- |
+| `GamePanel.java` | **Updated** — `ENEMY_SPEED_L2=8.6`, reef-wall constants/fields, `seedWalls()` + connectivity flood fill, BFS `nextStepToward()`, `wallBlocked`/`rectBlocked`/`lineOpen`/`openSpot`, hull sliding in `moveShip()`, enemy steering + LOS-gated firing + shot absorption in `moveEntities()`, wall painting + minimap, off-stone seeding for chest/rocks/powerups/weeds/enemies |
+| `FloatingSprite.java` | **Updated** — optional `setSway()` sine drift around a home spot |
+| `EnemyShipSprite.java` | **Updated** — `FIRE_TICKS_PER_FRAME` 3→2, waypoint-aware 6-arg `update()` |
+| Others | Unchanged |
+
+### 5. Verification this session
+
+- Clean compile of all sources.
+- `/tmp/WallSwayTest.java` (new, 28/28): sprite/grid parity, open start
+  pocket, full-water connectivity, off-stone spawns, the four collision
+  helpers, a forced wall that halts the player hull, absorbs both kinds
+  of cannonball (camera refreshed so culling can't fake it), routes a
+  raider around the stone, mutes guns without a lane, and fires with
+  one; sway bounds/amplitudes/two-way travel + planted non-sway weeds;
+  2-tick flash constant.
+- Existing suites re-run green: `DemoSkipTest` (updated for 8.6),
+  `LevelTest`, `FeatureTest`, `NewFeatureTest`, `LogicTest`, `ChestTest`.
+- `LevelTest` harness fix: it now stops the Swing timer and drives
+  mutations by hand like `DemoSkipTest`, which removes a
+  `ConcurrentModificationException` race between `seedWorld()` and
+  `paintComponent` (test-only change, not a game regression).
