@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
+import java.util.Map;
 import java.util.Random;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -368,6 +370,102 @@ public class GameLogicTest {
             assertEquals(GameLogic.SLOW_TICKS, logic.getSlowTicks());
             logic.tickCountdowns();
             assertEquals(GameLogic.SLOW_TICKS - 1, logic.getSlowTicks());
+        }
+    }
+
+    // ---- Compass pointing -------------------------------------------------------
+
+    @Nested
+    @DisplayName("Compass pointing")
+    class CompassPointing {
+
+        /*
+         * The HUD compass preloads all eight heading dials. We reach into its
+         * private dial map (test-only reflection) so we can tell which heading
+         * folder pickDial answered with for a given ship-to-chest bearing.
+         */
+        private CompassSprite compass;
+        private Map<String, PixelSprite> dials;
+
+        @BeforeEach
+        void loadCompass() throws Exception {
+            compass = new CompassSprite(2);
+            Field map = CompassSprite.class.getDeclaredField("dials");
+            map.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            Map<String, PixelSprite> fetched = (Map<String, PixelSprite>) map.get(compass);
+            dials = fetched;
+        }
+
+        // The heading folder name ("compassDueNorth", ...) that the needle
+        // chose for a world offset (dx, dy) from the ship to the chest.
+        private String headingFor(double dx, double dy) {
+            PixelSprite picked = compass.pickDial(dx, dy);
+            assertNotNull(picked, "pickDial returned no dial");
+            for (Map.Entry<String, PixelSprite> dial : dials.entrySet()) {
+                if (dial.getValue() == picked) {
+                    return dial.getKey().substring(dial.getKey().lastIndexOf('/') + 1);
+                }
+            }
+            return null;
+        }
+
+        @Test
+        @DisplayName("The needle snaps to the nearest octant of the chest bearing")
+        void needlePointsAtTheChest() {
+            // Screen axes: y grows downward, so a chest north of the ship is
+            // a negative dy. One test point straight down each heading.
+            assertEquals("compassDueNorth", headingFor(0, -250));
+            assertEquals("compassNorthEast", headingFor(180, -180));
+            assertEquals("compassDueEast", headingFor(250, 0));
+            assertEquals("compassSouthEast", headingFor(180, 180));
+            assertEquals("compassDueSouth", headingFor(0, 250));
+            assertEquals("compassSouthWest", headingFor(-180, 180));
+            assertEquals("compassDueWest", headingFor(-250, 0));
+            assertEquals("compassNorthWest", headingFor(-180, -180));
+        }
+
+        @Test
+        @DisplayName("Shallow bearings hold their dominant compass point")
+        void shallowBearingsHoldTheirPoint() {
+            // Mostly east with a little north/south lean: still due east
+            assertEquals("compassDueEast", headingFor(100, -20));
+            assertEquals("compassDueEast", headingFor(100, 20));
+            // Mostly north with a little west/east lean: still due north
+            assertEquals("compassDueNorth", headingFor(-20, -100));
+            assertEquals("compassDueNorth", headingFor(20, -100));
+            // Mostly south with a little east lean: still due south
+            assertEquals("compassDueSouth", headingFor(20, 100));
+            assertEquals("compassDueSouth", headingFor(-20, 100));
+        }
+
+        @Test
+        @DisplayName("The bearing is live: sailing past the chest swings the needle around")
+        void needleTracksTheShipAroundTheChest() {
+            double chestX = 1000;
+            double chestY = 1000;
+            // Ship due west of the chest -> needle points east...
+            assertEquals("compassDueEast",
+                    headingFor(chestX - 700, chestY - 1000));
+            // ...the ship sails east past the chest -> the needle flips west
+            assertEquals("compassDueWest",
+                    headingFor(chestX - 1300, chestY - 1000));
+            // The ship sits north of the chest -> the needle points south
+            assertEquals("compassDueSouth",
+                    headingFor(chestX - 1000, chestY - 700));
+            // The ship sits north-west of the chest -> the needle points south-east
+            assertEquals("compassSouthEast",
+                    headingFor(chestX - 800, chestY - 800));
+        }
+
+        @Test
+        @DisplayName("Every heading dial loads its animation frames")
+        void everyDialIsLoaded() {
+            assertEquals(8, dials.size(), "the compass should preload eight dials");
+            for (Map.Entry<String, PixelSprite> dial : dials.entrySet()) {
+                assertTrue(dial.getValue().getFrameCount() > 0,
+                        dial.getKey() + " loaded no frames");
+            }
         }
     }
 
@@ -747,7 +845,7 @@ public class GameLogicTest {
             double[] a = {ReefGrid.cellCenterX(0), ReefGrid.cellCenterY(1)};
             double[] b = {ReefGrid.cellCenterX(3), ReefGrid.cellCenterY(1)};
             assertFalse(reef.lineOpen(a[0], a[1], b[0], b[1])); // stone in the middle
-            double[] c = {ReefGrid.cellCenterX(0), ReefGrid.cellCenterY(3)};
+            double[] c = {ReefGrid.cellCenterX(1), ReefGrid.cellCenterY(3)};
             assertTrue(reef.lineOpen(a[0], a[1], c[0], c[1]));  // diagonal stays in sea
             assertTrue(reef.lineOpen(a[0], a[1], a[0] + 0.5, a[1])); // sub-pixel hops
         }
