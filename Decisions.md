@@ -25,7 +25,7 @@
 | 2+ enemies | Randomly appearing moving seaweed + enemy ships that chase you |
 | 3+ things | Randomly appearing rocks that harm the player on touch, randomly generated treasure chest that ends the current level, randomly generated walls that block passing and shots|
 | Twist | Compass powerup + fully functioning compass on bottom left of screen after collecting powerup, randomly generated map components |
-| 3+ Stages | 1. Stage with all obstacles and slow chasing enemies 2. enemies get significantly faster at shooting and sailing 3. enemies stay fast and you only get ten cannon shots for defense |
+| 3+ Stages | 1. Stage with all obstacles and slow chasing enemies 2. enemies get significantly faster at shooting and sailing 3. enemies stay fast and you only get ten cannon shots for defense. Press the button on top right to skip through |
 | Animation | The rocks, seaweed, enemies are animated while shooting, chest, and pirate ship flag waves constantly, direction changes, and the shoot animation is triggered with the space bar. The seaweed and rocks are only animated when not dormant |
 
 ## Entries

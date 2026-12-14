@@ -53,7 +53,7 @@ public class Main {
                             "4.) There a 3 levels in total, each one harder than the previous one. Collect all the treasure in each level to finish the game\n" +
                             "\n" +
                             "Demo instructions: the button on the top right in the main game screen will let you skip through levels\n" 
-                                    + "Full instructions coming soon.",
+                                    ,
                             "How to Play",
                             JOptionPane.INFORMATION_MESSAGE);
                 }
