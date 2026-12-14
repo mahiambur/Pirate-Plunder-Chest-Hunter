@@ -48,7 +48,7 @@ public class Main {
                     JOptionPane.showMessageDialog(frame,
                             "Sail your ship, dodge the seaweed, and collect treasure!\n" +
                             "1.) WASD to move your ship, orientation matters when shooting cannons\n" +
-                            "2.) Spacebar to shoot cannons - they can destroy enemies and obstacles\n" + 
+                            "2.) Spacebar to shoot cannons - they can destroy enemies and obstacles. Active obstacles such as seaweed will either move or be animated. Dormant ones will be static and cannot harm you.\n" + 
                             "3.) Compass power ups around the map give you a 3 second compass on the bottom left indicating direction of treasure\n" +
                             "4.) There a 3 levels in total, each one harder than the previous one. Collect all the treasure in each level to finish the game\n" +
                             "\n" +
